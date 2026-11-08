@@ -140,6 +140,7 @@ a{color:var(--accent)}
     </div>
     <div class="row">
       <div class="f chk full"><input type="checkbox" id="prom_en" checked><label for="prom_en">GPU telemetrisi (OpenShift monitoring / DCGM)</label></div>
+      <div class="f chk full"><input type="checkbox" id="local_gpu" checked><label for="local_gpu">Yerel GPU telemetrisi (nvidia-smi; Prometheus yoksa bu makinedeki GPU)</label></div>
       <div class="f full"><label for="prom_url">Prometheus URL (boş = cluster içi thanos-querier)</label><input type="text" id="prom_url"></div>
       <div class="f full"><label for="prom_sel">GPU seçici</label><input type="text" id="prom_sel" placeholder='exported_namespace="llm",exported_pod=~"qwen.*"'></div>
     </div>
@@ -242,7 +243,8 @@ function config(){
       warmup: num('warmup', 4), timeout_s: num('timeout', 300)},
     ignore_eos: $('ignore_eos').checked,
     slo: {ttft_ms: num('slo_ttft', 2000), tpot_ms: num('slo_tpot', 100)},
-    prometheus: {enabled: $('prom_en').checked, url: $('prom_url').value.trim(), gpu_selector: $('prom_sel').value.trim()}
+    prometheus: {enabled: $('prom_en').checked, url: $('prom_url').value.trim(), gpu_selector: $('prom_sel').value.trim()},
+    local_gpu: $('local_gpu').checked
   };
 }
 const SKIP = new Set(['ep_key','ds_file','preset']);

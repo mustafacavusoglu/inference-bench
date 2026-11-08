@@ -44,7 +44,7 @@ func TestEndToEndMock(t *testing.T) {
 	r := runAgainst(t, srv.URL, `{"endpoint":{"type":"url","url":"%s/v1"},
 		"dataset":{"input_tokens":400,"output_tokens":40},
 		"load":{"levels":[1,8,64],"requests_per_stage":40,"warmup":2},
-		"slo":{"ttft_ms":300,"tpot_ms":15},"prometheus":{"enabled":false}}`)
+		"slo":{"ttft_ms":300,"tpot_ms":15},"prometheus":{"enabled":false},"local_gpu":false}`)
 	if r.Resolved.Model != "mock-model" {
 		t.Fatal(r.Resolved)
 	}
@@ -91,7 +91,7 @@ func TestTimingAccuracy(t *testing.T) {
 	}))
 	defer srv.Close()
 	r := runAgainst(t, srv.URL, `{"endpoint":{"type":"url","url":"%s"},"ignore_eos":false,
-		"load":{"levels":[64],"requests_per_stage":128,"warmup":0},"prometheus":{"enabled":false}}`)
+		"load":{"levels":[64],"requests_per_stage":128,"warmup":0},"prometheus":{"enabled":false},"local_gpu":false}`)
 	s := r.Stages[0]
 	if s.TTFT.P99 > 215 || s.TTFT.P50 < 199 || s.ITL.P50 < 19 || s.ITL.P50 > 21.5 || s.TPOT.P99 > 22 {
 		t.Fatalf("client overhead too high: ttft %+v itl %+v tpot %+v", *s.TTFT, *s.ITL, *s.TPOT)

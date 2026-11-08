@@ -91,6 +91,8 @@ type Config struct {
 	IgnoreEOS  bool       `json:"ignore_eos"`
 	SLO        SLO        `json:"slo"`
 	Prometheus PromCfg    `json:"prometheus"`
+	// LocalGPU samples nvidia-smi on the machine running ibench when Prometheus/DCGM is not available.
+	LocalGPU bool `json:"local_gpu"`
 }
 
 // parseConfig unmarshals over defaults, so omitted fields keep sensible values.
@@ -102,6 +104,7 @@ func parseConfig(b []byte) (Config, error) {
 		IgnoreEOS:  true,
 		SLO:        SLO{TTFTms: 2000, TPOTms: 100},
 		Prometheus: PromCfg{Enabled: true},
+		LocalGPU:   true,
 	}
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, fmt.Errorf("config JSON: %w", err)
@@ -829,6 +832,7 @@ type Runner struct {
 	metrics          map[string][]float64
 	prom             *http.Client
 	promURL          string
+	smi              *smiSampler
 	t0               time.Time
 	cancel           context.CancelFunc
 }
@@ -1132,14 +1136,39 @@ func (rn *Runner) promQuery(ctx context.Context, path string, params url.Values)
 	return out.Data.Result, err
 }
 
-func (rn *Runner) setupPrometheus(ctx context.Context) {
-	p := rn.cfg.Prometheus
-	if !p.Enabled {
+// setupGPU prefers Prometheus/DCGM and falls back to local nvidia-smi sampling.
+func (rn *Runner) setupGPU(ctx context.Context) {
+	reason := rn.setupPrometheus(ctx)
+	if rn.prom != nil {
 		return
 	}
+	if rn.cfg.LocalGPU {
+		g, err := newSMISampler(ctx)
+		if err == nil {
+			rn.smi = g
+			rn.run.update(func() { rn.run.Resolved.GPUs = ptr(g.gpus) })
+			go g.loop(ctx)
+			return
+		}
+		if reason == "" {
+			reason = "Yerel GPU telemetrisi kapalı: " + err.Error()
+		} else {
+			reason += "; yerel GPU telemetrisi de kapalı: " + err.Error()
+		}
+	}
+	if reason != "" {
+		rn.warn(reason)
+	}
+}
+
+// setupPrometheus returns why Prometheus telemetry is unavailable ("" when active or disabled).
+func (rn *Runner) setupPrometheus(ctx context.Context) string {
+	p := rn.cfg.Prometheus
+	if !p.Enabled {
+		return ""
+	}
 	if p.URL == "" && saToken() == "" {
-		rn.warn("GPU telemetrisi atlandı: küme içinde değil ve Prometheus URL'i verilmedi")
-		return
+		return "GPU telemetrisi atlandı: küme içinde değil ve Prometheus URL'i verilmedi"
 	}
 	rn.promURL = strings.TrimRight(p.URL, "/")
 	if rn.promURL == "" {
@@ -1153,9 +1182,8 @@ func (rn *Runner) setupPrometheus(ctx context.Context) {
 		err = errors.New("seçiciye uyan DCGM_FI_DEV_GPU_UTIL serisi yok")
 	}
 	if err != nil {
-		rn.warn("GPU telemetrisi kapalı: " + err.Error())
 		rn.prom = nil
-		return
+		return "GPU telemetrisi kapalı: " + err.Error()
 	}
 	if len(res[0].Value) == 2 {
 		if s, ok := res[0].Value[1].(string); ok {
@@ -1163,6 +1191,7 @@ func (rn *Runner) setupPrometheus(ctx context.Context) {
 			rn.run.update(func() { rn.run.Resolved.GPUs = ptr(int(n)) })
 		}
 	}
+	return ""
 }
 
 func (rn *Runner) gpuStage(ctx context.Context, start, end time.Time) *GPUStats {
@@ -1398,7 +1427,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 		}
 	}
 	rn.run.update(func() { rn.run.Resolved = res; rn.run.Progress = Progress{Phase: "kalibrasyon"} })
-	rn.setupPrometheus(ctx)
+	rn.setupGPU(ctx)
 	if err := rn.calibrate(ctx); err != nil {
 		return err
 	}
@@ -1485,6 +1514,8 @@ func (rn *Runner) execute(ctx context.Context) error {
 		}
 		if rn.prom != nil {
 			s.GPU = rn.gpuStage(ctx, w0, w1)
+		} else if rn.smi != nil {
+			s.GPU = rn.smiStage(w0, w1)
 		}
 		rn.run.update(func() { rn.run.Stages = append(rn.run.Stages, s) })
 		rn.save(rn.run)
