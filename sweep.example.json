@@ -1,0 +1,21 @@
+{
+  "name": "qwen3.5-0.8b max-num-seqs sweep",
+  "server": {
+    "runtime": "podman",
+    "image": "docker.io/vllm/vllm-openai:latest",
+    "name": "ibench-sweep",
+    "port": 8000,
+    "gpus": "all",
+    "model_path": "C:\\Users\\me\\models\\Qwen3.5-0.8B",
+    "model_name": "Qwen/Qwen3.5-0.8B",
+    "base_args": ["--max-model-len", "4096", "--dtype", "bfloat16", "--gpu-memory-utilization", "0.85", "--max-num-batched-tokens", "8192"],
+    "extra_run_args": ["--ipc=host"],
+    "ready_timeout_s": 600
+  },
+  "matrix": { "--max-num-seqs": [16, 64, 128] },
+  "bench": {
+    "dataset": { "type": "synthetic", "input_tokens": 256, "output_tokens": 128 },
+    "load": { "mode": "concurrency", "levels": [1, 16, 64, 128], "requests_per_stage": 64, "warmup": 4 },
+    "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+  }
+}

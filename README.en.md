@@ -24,6 +24,7 @@ Only one benchmark runs at a time. Parallel runs would distort each other's meas
 
 - [Quick start (local)](#quick-start-local)
 - [CLI](#cli)
+- [Server parameter sweep](#server-parameter-sweep)
 - [Endpoint types](#endpoint-types)
 - [Load and prompt settings](#load-and-prompt-settings)
 - [Metrics and how they are measured](#metrics-and-how-they-are-measured)
@@ -53,9 +54,48 @@ After `ibench serve` starts, open `http://localhost:8080`, pick the `url` endpoi
 |---|---|
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web UI + API. The `DATA_DIR` environment variable also works. Runs are stored as JSON under the data dir (a PVC on OpenShift). |
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Headless run (CI or an OpenShift Job). Prints a per-level summary table. |
+| `ibench sweep -f sweep.json [-o outdir]` | Start the server in podman/docker once per flag variant, benchmark each, write `comparison.html` + `summary.json`. See [Server parameter sweep](#server-parameter-sweep). |
 | `ibench report run1.json [run2.json ...] > report.html` | One report, or a comparison report when you pass several files. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Fake vLLM server: streaming, batching slowdown, KV cache, `/metrics`. For trying the tool without a GPU. |
 | `ibench version` | Version. |
+
+## Server parameter sweep
+
+`ibench sweep` answers "which server flags fit my GPU?". For every variant of the flags you list it starts the vLLM container with podman or docker, waits until `/v1/models` answers, runs the normal benchmark, removes the container (so the GPU is free for the next variant), and at the end writes everything into one folder:
+
+- `<variant>.json`: the normal run file of each finished variant
+- `comparison.html`: all runs side by side (the same comparison report as `ibench report`)
+- `summary.json`: per variant status, startup time, KV cache size (from the server log), the highest SLO-compliant level and its throughput. `best` is the variant with the highest SLO-compliant load, ties broken by throughput.
+
+```bash
+cp sweep.example.json sweep.json     # set server.model_path (the model folder on the host)
+./ibench sweep -f sweep.json -o results/sweep1
+```
+
+```json
+{
+  "server": {
+    "runtime": "podman",
+    "image": "docker.io/vllm/vllm-openai:latest",
+    "name": "ibench-sweep", "port": 8000, "gpus": "all",
+    "model_path": "/models/Qwen3.5-0.8B", "model_name": "Qwen/Qwen3.5-0.8B",
+    "base_args": ["--max-model-len", "4096", "--gpu-memory-utilization", "0.85"],
+    "extra_run_args": ["--ipc=host"],
+    "ready_timeout_s": 600
+  },
+  "matrix": { "--max-num-seqs": [16, 64, 128] },
+  "variants": [ { "name": "eager", "args": ["--enforce-eager"] } ],
+  "bench": { "load": { "levels": [1, 16, 64, 128] }, "slo": { "ttft_ms": 2000, "tpot_ms": 100 } }
+}
+```
+
+- `matrix` builds the cartesian product of the flag values (variant names look like `max-num-seqs=64`); `variants` lists named variants by hand. You can use both. At most 8 variants in total (the comparison report has 8 series colours).
+- Variant args come after `base_args`, so a flag that appears in both takes the variant's value.
+- `bench` is a normal `ibench` config. The endpoint and model are filled in automatically. It is validated before the first container starts.
+- The model folder is mounted read-only at `/model`. `runtime` is `podman` (`--device nvidia.com/gpu=<gpus>`) or `docker` (`--gpus <gpus>`); extra `run` flags go in `extra_run_args`.
+- A variant that fails to start (out of memory, port in use, timeout) is recorded with the container log tail and the sweep continues. Ctrl+C stops the sweep and removes the container.
+- Stop any server that already holds the GPU or the port first. The sweep removes a leftover container with the same `name` before each start.
+- `ibench` must run on the host that has the GPU, so the local GPU telemetry in the report works.
 
 ## Endpoint types
 
@@ -106,6 +146,10 @@ Scraped every second, plus exact counter deltas at stage boundaries: queue / pre
 **GPU (DCGM exporter, via OpenShift monitoring)**
 
 Queried from thanos-querier with a ServiceAccount token: utilization, memory, power, tokens per joule, tokens/s per GPU.
+
+**GPU (local, `nvidia-smi`)**
+
+When Prometheus/DCGM is not available (single machine, docker/podman, WSL, laptop), `ibench` samples `nvidia-smi` once per second on the machine it runs on and produces the same numbers: mean utilization over GPUs, summed memory and power. It is on by default (`"local_gpu": true`, or the checkbox in the UI) and is used only when Prometheus is not active. `nvidia-smi` must be on `PATH`, and `ibench` must run on the host that holds the GPU (an endpoint on another host is not measured). Memory is total used on the GPU, so other processes count too. Utilization is "a kernel was running", not saturation.
 
 **Timing**
 
@@ -408,6 +452,9 @@ All are demo data from `ibench mock`.
 - `server.go`: HTTP API
 - `report.go`: HTML report
 - `mock.go`: fake vLLM server
+- `sweep.go`: server parameter sweep (`ibench sweep`), `sweep.example.json`: example config
+- `gpu_local.go`: local `nvidia-smi` GPU telemetry
+- `.github/workflows/build.yml`: test + multi-platform binary build on every push
 - `web/`: `index.html`, `report.html`, `plotly.min.js`
 - `assets/sharegpt.jsonl`: embedded ShareGPT subset
 - `openshift/`: OpenShift manifests

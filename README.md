@@ -24,6 +24,7 @@ Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölç
 
 - [Hızlı başlangıç (lokal)](#hızlı-başlangıç-lokal)
 - [CLI](#cli)
+- [Sunucu parametre sweep'i](#sunucu-parametre-sweepi)
 - [Endpoint tipleri](#endpoint-tipleri)
 - [Yük ve prompt ayarları](#yük-ve-prompt-ayarları)
 - [Metrikler ve ölçüm yöntemi](#metrikler-ve-ölçüm-yöntemi)
@@ -53,9 +54,33 @@ go test ./...          # yerleşik mock'a karşı uçtan uca test
 |---|---|
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web arayüzü + API. `DATA_DIR` ortam değişkeni de çalışır. Çalıştırmalar data dizininde JSON olarak saklanır (OpenShift'te PVC). |
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Arayüzsüz çalıştırma (CI veya OpenShift Job). Seviye başına özet tablo basar. |
+| `ibench sweep -f sweep.json [-o outdir]` | Sunucuyu podman/docker ile her bayrak varyantı için başlat, her birini ölç, `comparison.html` + `summary.json` yaz. Bkz. [Sunucu parametre sweep'i](#sunucu-parametre-sweepi). |
 | `ibench report run1.json [run2.json ...] > report.html` | Tek rapor; birden fazla dosya verirsen karşılaştırma raporu. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Sahte vLLM sunucusu: streaming, batching yavaşlaması, KV cache, `/metrics`. GPU olmadan aracı denemek için. |
 | `ibench version` | Sürüm. |
+
+## Sunucu parametre sweep'i
+
+`ibench sweep` "bu GPU'ya hangi sunucu bayrakları uyar?" sorusunu cevaplar. Verdiğin her bayrak varyantı için vLLM konteynerini podman veya docker ile başlatır, `/v1/models` cevap verene kadar bekler, normal benchmark'ı koşar, konteyneri siler (böylece GPU sıradaki varyant için boşalır) ve sonunda her şeyi tek klasöre yazar:
+
+- `<variant>.json`: biten her varyantın normal run dosyası
+- `comparison.html`: tüm koşular yan yana (`ibench report` ile aynı karşılaştırma raporu)
+- `summary.json`: varyant başına durum, başlangıç süresi, KV cache boyutu (sunucu logundan), SLO içi en yüksek seviye ve o seviyedeki throughput. `best`, SLO içinde en yüksek yükü taşıyan varyanttır; eşitlikte throughput belirler.
+
+```bash
+cp sweep.example.json sweep.json     # server.model_path'i ayarla (modelin host'taki klasörü)
+./ibench sweep -f sweep.json -o results/sweep1
+```
+
+Örnek config için yukarıdaki İngilizce bölümdeki JSON'a ya da `sweep.example.json` dosyasına bak.
+
+- `matrix` bayrak değerlerinin kartezyen çarpımını üretir (varyant adları `max-num-seqs=64` gibi olur); `variants` elle adlandırılmış varyantlar içindir. İkisi birlikte kullanılabilir. Toplamda en fazla 8 varyant (karşılaştırma raporunda 8 seri rengi var).
+- Varyant argümanları `base_args`'tan sonra gelir; iki yerde de geçen bayrak varyantın değerini alır.
+- `bench` normal bir `ibench` config'idir. Endpoint ve model otomatik doldurulur. İlk konteynerden önce doğrulanır.
+- Model klasörü `/model` altına salt-okunur bağlanır. `runtime` `podman` (`--device nvidia.com/gpu=<gpus>`) ya da `docker` (`--gpus <gpus>`); ek `run` bayrakları `extra_run_args`'a yazılır.
+- Başlamayan varyant (bellek yetmedi, port dolu, zaman aşımı) konteyner log sonuyla kaydedilir ve sweep devam eder. Ctrl+C sweep'i durdurur ve konteyneri siler.
+- GPU'yu ya da portu tutan çalışan sunucuyu önce durdur. Sweep her başlangıçtan önce aynı `name`'li artık konteyneri siler.
+- `ibench` GPU'nun bulunduğu makinede çalışmalı; böylece raporda yerel GPU telemetrisi de çalışır.
 
 ## Endpoint tipleri
 
@@ -106,6 +131,10 @@ Her saniye scrape edilir, aşama sınırlarında counter farkları ayrıca tam o
 **GPU (DCGM exporter, OpenShift monitoring üzerinden)**
 
 thanos-querier'a ServiceAccount token'ı ile gidilir: utilization, bellek, güç, token/joule, GPU başına tok/s.
+
+**GPU (yerel, `nvidia-smi`)**
+
+Prometheus/DCGM yoksa (tek makine, docker/podman, WSL, dizüstü) `ibench`, çalıştığı makinede saniyede bir `nvidia-smi` örnekler ve aynı değerleri üretir: GPU'lar üzerinden ortalama utilization, toplam bellek ve güç. Varsayılan açıktır (`"local_gpu": true` ya da arayüzdeki onay kutusu) ve yalnızca Prometheus etkin değilse kullanılır. `nvidia-smi` `PATH`'te olmalı ve `ibench` GPU'nun bulunduğu makinede çalışmalı (başka makinedeki endpoint ölçülmez). Bellek, GPU'da kullanılan toplamdır; diğer süreçler de dahildir. Utilization "bir kernel çalışıyordu" demektir, doygunluk göstermez.
 
 **Zamanlama**
 
@@ -408,6 +437,9 @@ Hepsi `ibench mock` demo verisidir.
 - `server.go`: HTTP API
 - `report.go`: HTML rapor
 - `mock.go`: sahte vLLM sunucusu
+- `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config
+- `gpu_local.go`: yerel `nvidia-smi` GPU telemetrisi
+- `.github/workflows/build.yml`: her push'ta test + çok platformlu binary build
 - `web/`: `index.html`, `report.html`, `plotly.min.js`
 - `assets/sharegpt.jsonl`: gömülü ShareGPT alt kümesi
 - `openshift/`: OpenShift manifest'leri

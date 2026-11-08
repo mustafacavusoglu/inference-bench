@@ -9,3 +9,13 @@ report.py
 mock_vllm.py
 test_bench.py
 requirements.txt
+
+# local build output and benchmark artifacts
+/ibench.exe
+/dist/
+/results/
+/bench-*.json
+/sweep.json
+/sweep-qwen.json
+/sweep-*/
+serve.log

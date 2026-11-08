@@ -45,6 +45,8 @@ const usage = `ibench — Inference Bench
 
   ibench serve  [-addr :8080] [-data ./ibench-data]      web UI + API (DATA_DIR env also works)
   ibench run    -f config.json [-o run.json] [-html report.html]
+  ibench sweep  -f sweep.json [-o outdir]                 start the server in podman/docker once per flag variant,
+                                                          benchmark each, write comparison.html + summary.json
   ibench report run.json [run2.json ...] > report.html    one run, or a comparison
   ibench mock   [-addr :8000] [-model mock-model] [-speed 1]   fake vLLM server for demos/tests
   ibench version
@@ -76,6 +78,11 @@ func main() {
 		html := fs.String("html", "", "also write an HTML report")
 		fs.Parse(os.Args[2:])
 		os.Exit(runCLI(*cfgPath, *out, *html))
+	case "sweep":
+		cfgPath := fs.String("f", "", "sweep config JSON file (required)")
+		out := fs.String("o", "", "output directory (default sweep-<id>)")
+		fs.Parse(os.Args[2:])
+		os.Exit(sweepCLI(*cfgPath, *out))
 	case "report":
 		fs.Parse(os.Args[2:])
 		if fs.NArg() == 0 {
@@ -103,6 +110,42 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+}
+
+func sweepCLI(cfgPath, out string) int {
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		log.Print("config: ", err)
+		return 2
+	}
+	sc, err := parseSweepConfig(b)
+	if err != nil {
+		log.Print(err)
+		return 2
+	}
+	if out == "" {
+		out = "sweep-" + newRunID()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	sum, err := runSweep(ctx, sc, cliRuntime{bin: sc.Server.Runtime}, out, envOr("DATA_DIR", "ibench-data"), log.Printf)
+	if sum != nil {
+		printSweep(os.Stdout, sum)
+		if sum.Best != "" {
+			log.Printf("öneri: %s", sum.Best)
+		}
+		log.Printf("çıktılar: %s (summary.json, comparison.html, <variant>.json)", out)
+	}
+	if err != nil {
+		log.Print("hata: ", err)
+		return 1
+	}
+	for _, r := range sum.Results {
+		if r.Status == "done" {
+			return 0
+		}
+	}
+	return 1
 }
 
 func runCLI(cfgPath, out, html string) int {
