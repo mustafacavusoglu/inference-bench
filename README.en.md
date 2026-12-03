@@ -18,6 +18,8 @@ A benchmark tool that measures LLM inference endpoints (vLLM and any OpenAI-comp
 - One static Go binary: `ibench`. Standard library only, no Python. The web UI and a ShareGPT subset are embedded in the binary.
 - Runs on OpenShift behind OpenShift OAuth, and resolves Service, Route and Pod names itself through the Kubernetes API.
 
+If an AI agent (Copilot, Claude, etc.) will run this for you, give it the repository and tell it to read [AGENTS.md](AGENTS.md): the steps to measure with the prebuilt binary, the config fields, exit codes and an error table are there.
+
 Only one benchmark runs at a time. Parallel runs would distort each other's measurements, so this is deliberate.
 
 ## Contents
@@ -501,5 +503,6 @@ All are demo data from `ibench mock`.
 - `openshift/`: OpenShift manifests
 - `Dockerfile`: multi-stage image
 - `bin/`: prebuilt Linux binaries (amd64, arm64) and the `ibench` wrapper that picks the architecture
+- `AGENTS.md`: usage and development instructions for AI agents; `config.example.json`: the example config to copy
 - `Makefile`: `make dist` rebuilds `bin/`
 - `tools/prepare_sharegpt.py`: helper script that prepares the ShareGPT subset

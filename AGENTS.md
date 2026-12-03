@@ -1,0 +1,281 @@
+# AGENTS.md
+
+This file tells an AI agent how to use and how to change this repository.
+Human documentation is in `README.md` (Turkish) and `README.en.md` (English).
+
+## What this repository is
+
+`ibench` (Inference Bench) sends controlled load to one LLM inference endpoint and measures it.
+The endpoint is a vLLM server or any server with the OpenAI chat completions API.
+One benchmark writes two files:
+
+- the **run file**: a JSON file with all measured numbers.
+- the **report**: one HTML file with charts. The report opens without internet access.
+
+## Rules
+
+1. Do not compile. Use the prebuilt binary `./bin/ibench`.
+2. Do not invent an endpoint URL, a model name or an SLO value. Ask the user for each missing value.
+3. Write all output files to a writable directory. In an OpenShift pod, use `/tmp`.
+4. Run one benchmark at a time. Two parallel benchmarks change the results of each other.
+5. Report only numbers that you read from the run file or from the command output.
+6. Do not write an API key into a file. Put the API key in the `IBENCH_API_KEY` environment variable.
+7. Do not use `ibench mock` results as real measurements. The mock is a fake server for tests.
+
+## Values that you need from the user
+
+| Value | Config field | If the user gives no value |
+|---|---|---|
+| Endpoint address | `endpoint.url`, or `endpoint.name` + `endpoint.namespace` + `endpoint.port` | Ask. There is no default. |
+| Model name | `model` | Leave `""`. `ibench` then uses the first model from `/v1/models`. |
+| SLO for time to first token | `slo.ttft_ms` | Default 2000 ms. Tell the user that you used the default. |
+| SLO for time per output token | `slo.tpot_ms` | Default 100 ms. Tell the user that you used the default. |
+| API key | `IBENCH_API_KEY` environment variable | Use no key. |
+| Prompt size | `dataset.input_tokens`, `dataset.output_tokens` | Default 512 input tokens and 256 output tokens. |
+
+## Procedure: measure an endpoint
+
+Do these steps in this sequence.
+
+### 1. Get the binary
+
+```bash
+git clone --depth 1 https://github.com/mustafacavusoglu/inference-bench.git
+cd inference-bench
+./bin/ibench version
+```
+
+The last command prints the version, for example `0.2.0`.
+`bin/ibench` is a shell script. It reads `uname -m` and starts `bin/ibench-linux-amd64` or `bin/ibench-linux-arm64`.
+Both binaries are static Linux binaries. They need no Go, no Python and no packages.
+
+If the pod has no `git`, copy one binary into the pod from a different machine:
+
+```bash
+oc exec <pod> -- uname -m          # x86_64 → amd64, aarch64 → arm64
+oc cp bin/ibench-linux-amd64 <pod>:/tmp/ibench
+oc exec <pod> -- /tmp/ibench version
+```
+
+### 2. Write the config
+
+Copy `config.example.json` to `/tmp/config.json`. Then change these fields:
+
+- `name`: a short label for this run. The report shows this label.
+- `endpoint`: see [Endpoint types](#endpoint-types).
+- `model`, `slo`, `dataset`: the values from the user.
+
+All other fields have defaults. See [Config fields](#config-fields).
+
+### 3. Do a short test run first
+
+A short test run finds a wrong URL or a wrong key in some seconds.
+Make a copy of the config with a small load:
+
+```bash
+sed 's/"levels": *\[[^]]*\]/"levels": [1]/; s/"requests_per_stage": *[0-9]*/"requests_per_stage": 5/' /tmp/config.json > /tmp/smoke.json
+./bin/ibench run -f /tmp/smoke.json -o /tmp/smoke-run.json
+echo "exit code: $?"
+```
+
+Continue only if the exit code is `0`. If the exit code is not `0`, see [Errors](#errors).
+
+### 4. Do the full run
+
+```bash
+./bin/ibench run -f /tmp/config.json -o /tmp/run.json -html /tmp/report.html
+echo "exit code: $?"
+```
+
+The run can take many minutes. Each load level stops after `requests_per_stage` requests are complete.
+Level 1 is the slowest level, because it sends one request at a time.
+If your command tool has a time limit, start the command in the background and write the output to a log file.
+`ibench` prints one progress line each 5 seconds on stderr:
+
+```text
+ölçüm  aşama 2/7  seviye 2  19/64
+```
+
+This line means: measurement, load level 2 of 7, level value 2, 19 of 64 requests complete.
+`ibench` saves the run file after each load level. Thus a stopped run keeps the completed levels.
+
+### 5. Read the result
+
+`ibench run` prints a table on stdout. The column labels are Turkish:
+
+| Column | Meaning |
+|---|---|
+| `seviye` | Load level: concurrent requests in `concurrency` mode, requests per second in `rate` mode |
+| `istek/s` | Completed requests per second |
+| `çıkış tok/s` | Output tokens per second for the full system |
+| `TTFT p50`, `TTFT p95` | Time to first token in ms |
+| `TPOT p50`, `TPOT p95` | Time per output token in ms |
+| `goodput` | Percentage of requests that were in the SLO |
+| `hata` | Number of failed requests |
+| `← SLO içi en yüksek` | Mark on the highest load level that is in the SLO. This level is the SLO capacity. |
+
+If no row has the mark, no load level was in the SLO.
+
+A load level is in the SLO when these three conditions are true:
+
+- `ttft.p95` is not more than `slo.ttft_ms`.
+- `tpot.p95` is not more than `slo.tpot_ms`.
+- `errors` is not more than 1% of `requests`.
+
+### 6. Give the result to the user
+
+Tell the user these values. Read them from the table or from the run file:
+
+- the SLO capacity (load level) and the output tokens per second at that level.
+- the highest output tokens per second and its load level.
+- `TTFT p95` and `TPOT p95` at the SLO capacity.
+- the number of failed requests.
+- each warning line. A warning line starts with `uyarı:`.
+
+Copy the report out of the pod for the user:
+
+```bash
+oc cp <pod>:/tmp/report.html report.html
+oc cp <pod>:/tmp/run.json run.json
+```
+
+## Exit codes of `ibench run`
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The run is complete. The run file has status `done`. |
+| `1` | The run failed or was stopped. Stderr has a line that starts with `hata:` (error). |
+| `2` | The config file is missing or not valid. Stderr gives the reason. No request was sent. |
+
+## Endpoint types
+
+Set `endpoint.type` to one of these values.
+
+| `type` | Fields | When to use |
+|---|---|---|
+| `url` | `url` | The safest choice. Works from any machine. Use the base URL with or without `/v1`. |
+| `service` | `name`, `namespace`, `port`, `scheme` | In a pod. Makes `scheme://name.namespace.svc.cluster.local:port`. Needs no Kubernetes permission. |
+| `route` | `name`, `namespace` | In a pod. Reads the Route host from the Kubernetes API. The service account must have permission to read Routes. |
+| `pod` | `name`, `namespace`, `port`, `scheme` | In a pod. Reads the pod IP from the Kubernetes API. The service account must have permission to read pods. |
+| `litellm` | `url`, `model` (necessary) | A LiteLLM proxy. |
+
+Defaults: `port` 8080, `scheme` `http`, `verify_tls` `true`.
+If you are not sure, use `url`.
+
+Examples:
+
+```json
+{ "type": "url", "url": "https://my-model-my-namespace.apps.example.com" }
+```
+
+```json
+{ "type": "service", "name": "my-model-predictor", "namespace": "my-namespace", "port": 80, "scheme": "http" }
+```
+
+## Config fields
+
+The full example is `config.example.json`. Fields that you do not write keep their defaults.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `name` | run id | Label in the report |
+| `model` | first model from `/v1/models` | Model name in each request |
+| `dataset.type` | `synthetic` | `synthetic` (random words of a set length), `sharegpt` (real conversations in the binary) or `custom` |
+| `dataset.input_tokens` | 512 | Prompt length for `synthetic` |
+| `dataset.output_tokens` | 256 | Output length. For `sharegpt` this is the maximum. |
+| `dataset.input_std`, `dataset.output_std` | 0 | Standard deviation of the lengths |
+| `load.mode` | `concurrency` | `concurrency` (constant number of open requests) or `rate` (requests per second) |
+| `load.levels` | `[1, 2, 4, 8, 16, 32, 64]` | Load levels, measured one after the other |
+| `load.requests_per_stage` | 100 | Requests for each load level |
+| `load.warmup` | 4 | Requests before the measurement. These are not in the result. |
+| `load.timeout_s` | 300 | Time limit for one request |
+| `ignore_eos` | `true` | Makes each output have exactly `output_tokens` tokens (vLLM). If the server refuses this parameter, `ibench` disables it and gives a warning. |
+| `slo.ttft_ms` | 2000 | SLO for p95 time to first token |
+| `slo.tpot_ms` | 100 | SLO for p95 time per output token |
+| `endpoint.verify_tls` | `true` | Set `false` for a self-signed certificate |
+| `endpoint.metrics_url` | `<endpoint>/metrics` | vLLM metrics URL |
+| `prometheus.enabled` | `true` | GPU data from the cluster Prometheus (DCGM). If not available, the result is a warning. |
+| `local_gpu` | `true` | GPU data from `nvidia-smi` on the machine that runs `ibench`. If not available, the result is a warning. |
+
+## Run file
+
+The run file is JSON. These are the fields that you need:
+
+| Field | Meaning |
+|---|---|
+| `status` | `done`, `failed` or `stopped` |
+| `error` | Reason, when `status` is `failed` |
+| `warnings` | List of warning texts (Turkish) |
+| `resolved.base_url`, `resolved.model` | The address and the model that `ibench` used |
+| `config.slo.ttft_ms`, `config.slo.tpot_ms` | The SLO values of this run |
+| `stages[]` | One object for each load level, in the sequence of the run |
+| `stages[].level` | Load level |
+| `stages[].requests`, `stages[].ok`, `stages[].errors` | Request counts |
+| `stages[].out_tok_per_s` | Output tokens per second |
+| `stages[].ttft`, `stages[].tpot`, `stages[].e2e` | Objects with `mean`, `min`, `max`, `p50`, `p90`, `p95`, `p99`. Unit: ms. These are `null` if all requests failed. |
+| `stages[].goodput_pct` | Percentage of requests in the SLO |
+| `stages[].error_samples` | The most frequent error texts with their counts |
+
+## Compare two runs
+
+`ibench report` with two or more run files makes one comparison report:
+
+```bash
+./bin/ibench report /tmp/run-amd64.json /tmp/run-arm64.json > /tmp/compare.html
+```
+
+To compare an amd64 node with an arm64 node, change only one thing between the two runs.
+Keep the config the same. Give each run a different `name`, for example `amd64` and `arm64`.
+The CPU of the machine that runs `ibench` also has an effect on the result.
+
+## Errors
+
+Most messages are Turkish. Find the message text in this table.
+
+| Message contains | Meaning | What to do |
+|---|---|---|
+| `küme dışında çalışıyor` | `ibench` is not in a pod, and the type is `route` or `pod` | Use type `url` |
+| `yetki yok` | The service account has no permission to read the Route or the pod | Use type `service` or type `url` |
+| `bulunamadı` | The Route or the pod does not exist | Check `name` and `namespace` |
+| `/v1/models yanıtı okunamadı` | The address is not an OpenAI-compatible server | Check `endpoint.url`. Use the base URL of the model server. |
+| `model adı yok ve /v1/models boş döndü` | The server gave no model list | Set `model` |
+| `HTTP 401` or `HTTP 403` | The API key is missing or wrong | Set `IBENCH_API_KEY` |
+| `HTTP 404` | The URL or the model name is wrong | Check `endpoint.url` and `model` |
+| `x509` or `certificate` | The TLS certificate is not trusted | Set `"verify_tls": false` in `endpoint` |
+| `erişilemiyor`, `connection refused` or `no such host` | `ibench` cannot connect to the endpoint. The address is wrong, or a NetworkPolicy blocks the pod. | Check the address from the pod with `curl <url>/v1/models` |
+| `exec format error` | The binary is for a different CPU | Use `./bin/ibench`, or the binary for the output of `uname -m` |
+| `Permission denied` when you start the binary | The file is not executable, or the directory does not permit execution | Run `chmod +x`, or copy the binary to `/tmp` |
+| `read-only file system` | The output directory is not writable | Write to `/tmp` |
+| `uyarı: GPU telemetrisi` | Warning only. No GPU data is available. | Continue. The latency and throughput numbers are valid. |
+| `uyarı: vLLM /metrics okunamadı` | Warning only. No server metrics are available. | Continue. The report has no queue, prefill and KV cache data. |
+| `max_model_len` in a warning | Input tokens + output tokens are more than the model limit | Decrease `dataset.input_tokens` or `dataset.output_tokens` |
+
+If a message is not in this table, show the full message to the user. Do not guess the cause.
+
+## Try the tool without an endpoint
+
+Use the mock server only to learn the commands or to test a change in this repository:
+
+```bash
+./bin/ibench mock -addr 127.0.0.1:8000 &
+```
+
+Then use `"endpoint": { "type": "url", "url": "http://127.0.0.1:8000" }` in the config.
+Stop the mock server after the test.
+
+## Other commands
+
+| Command | What it does |
+|---|---|
+| `./bin/ibench serve -addr :8080 -data /tmp/ibench-data` | Web interface with a form, live progress, run history and reports |
+| `./bin/ibench report run.json > report.html` | Makes the report again from a run file |
+| `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. |
+
+## If you change the code
+
+- Use only the Go standard library. Do not add a dependency.
+- `go vet ./...` and `go test ./...` must pass. The tests use the mock server. They need no GPU and no network.
+- Text that the user sees (web interface, report, command output) is Turkish.
+- If you change a `.go` file or a file in `web/` or `assets/`, run `make dist`. Commit the two new binaries in `bin/` together with the change.
+- If you change behaviour, update `README.md`, `README.en.md` and this file.
+- The report is one file, `web/report.html`, with Plotly in the same file. Do not load a script from the internet.

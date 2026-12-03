@@ -18,6 +18,8 @@ LLM inference endpoint'lerini (vLLM ve OpenAI uyumlu her sunucu) production'a ç
 - Tek statik Go binary'si: `ibench`. Sadece standart kütüphane, Python yok. Web arayüzü ve ShareGPT alt kümesi binary'nin içinde gömülü.
 - OpenShift üzerinde OpenShift OAuth arkasında çalışır; Service, Route ve Pod adlarını Kubernetes API'den kendisi çözer.
 
+Bir yapay zekâ ajanına (Copilot, Claude vb.) kullandıracaksan repoyu ver ve [AGENTS.md](AGENTS.md) dosyasını okumasını söyle: hazır binary ile ölçüm adımları, config alanları, çıkış kodları ve hata tablosu orada.
+
 Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölçümünü bozacağı için bilerek böyle.
 
 ## İçindekiler
@@ -486,5 +488,6 @@ Hepsi `ibench mock` demo verisidir.
 - `openshift/`: OpenShift manifest'leri
 - `Dockerfile`: çok aşamalı imaj
 - `bin/`: hazır Linux binary'leri (amd64, arm64) ve mimari seçen `ibench` sarmalayıcısı
+- `AGENTS.md`: yapay zekâ ajanları için kullanım ve geliştirme talimatları; `config.example.json`: kopyalanacak örnek config
 - `Makefile`: `make dist` ile `bin/` altını yeniden üretir
 - `tools/prepare_sharegpt.py`: ShareGPT alt kümesini hazırlayan yardımcı betik

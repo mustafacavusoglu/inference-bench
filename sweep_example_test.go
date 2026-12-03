@@ -19,3 +19,14 @@ func TestExampleSweepConfigParses(t *testing.T) {
 		t.Fatalf("%+v", sc.Variants)
 	}
 }
+
+// Same for the run config that AGENTS.md tells agents to copy.
+func TestExampleRunConfigParses(t *testing.T) {
+	b, err := os.ReadFile("config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := parseConfig(b); err != nil || c.Endpoint.Type != "url" || len(c.Load.Levels) != 7 {
+		t.Fatal(c, err)
+	}
+}

@@ -1,0 +1,11 @@
+{
+  "name": "my-model on my-gpu",
+  "endpoint": {
+    "type": "url",
+    "url": "http://my-model.my-namespace.svc.cluster.local:8080"
+  },
+  "model": "",
+  "dataset": { "type": "synthetic", "input_tokens": 512, "output_tokens": 256 },
+  "load": { "mode": "concurrency", "levels": [1, 2, 4, 8, 16, 32, 64], "requests_per_stage": 100 },
+  "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+}
