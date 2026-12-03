@@ -19,7 +19,7 @@ button{background:var(--card);color:var(--text);border:1px solid var(--line);bor
 .insights{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 20px;margin-bottom:12px}.insights ul{margin:0;padding-left:18px}.insights li{margin:6px 0}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 8px 0;min-width:0}
 .card h3{font-size:14px;font-weight:600;margin:4px 6px 0}
-.wide{grid-column:1/-1}
+.wide{grid-column:1/-1}.btns{display:flex;gap:8px;flex-wrap:wrap}
 .tbl{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:12px}
 table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
 th,td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--text-2);font-weight:500}
@@ -29,13 +29,14 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;background:va
 dt{color:var(--text-2)}dd{margin:0;word-break:break-word}.warn{color:var(--bad)}
 code{background:var(--grid);padding:1px 5px;border-radius:4px;word-break:break-word}
 footer{margin-top:40px;color:var(--muted);font-size:12px}
+@media print{.btns{display:none}.card,.kpi,.tbl,.insights,dl{break-inside:avoid}}
 @media(max-width:860px){.grid{grid-template-columns:1fr}header{flex-direction:column}dl{grid-template-columns:1fr}}
 </style>
 <script>/*PLOTLY*/</script>
 </head>
 <body>
 <main>
-<header><div><h1 id="ttl"></h1><div class="sub" id="sub"></div></div><button id="tt" type="button">☾ Koyu</button></header>
+<header><div><h1 id="ttl"></h1><div class="sub" id="sub"></div></div><div class="btns"><button id="lg" type="button" title="TTFT, uçtan uca süre ve dağılım grafiklerinde gecikme eksenini log / lineer yapar">Gecikme ekseni: log</button><button id="tt" type="button">☾ Koyu</button></div></header>
 <div id="body"></div>
 <footer id="foot"></footer>
 </main>
@@ -148,71 +149,136 @@ function kpis(run) {
 // ---------------------------------------------------------------- charts
 
 const PCFG = {displaylogo: false, responsive: true};
+// one-hue ramp (blue 100→700) for ordered load levels, and the poles of the diverging SLO scale
+const SEQ = ["#cce3fd", "#b6d5f8", "#9dc8f7", "#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"];
+const isDark = () => document.documentElement.dataset.theme === "dark";
+const cssv = k => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
 const levelsOf = runs => [...new Set(runs.flatMap(r => stages(r).map(s => s.level)))].sort((a, b) => a - b);
-const queue = [];                        // [div, traces, layout]; plotted after insertion into the DOM
+let logAxis = true;                      // latency axes: log (default) or linear, toggled from the header
+let queue = [];                          // [div, traces, layout]; plotted after insertion into the DOM
 
-function chart(title, traces, layout = {}, {height = 320, xlog = null} = {}) {
+// n ordered levels on one hue; the highest load is the step farthest from the surface (and every step clears 2:1)
+function ordinal(n) {
+  const r = isDark() ? SEQ.slice(0, 11).reverse() : SEQ.slice(3);
+  return Array.from({length: n}, (_, i) => r[n < 2 ? r.length - 1 : Math.round(i * (r.length - 1) / (n - 1))]);
+}
+
+function chart(title, traces, layout = {}, {height = 320, xlog = null, ylog = false, wide = false} = {}) {
+  const grid = cssv("--grid");
   const lay = Object.assign({
     height, margin: {l: 56, r: 16, t: 36, b: 40}, template: {}, paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
-    font: {family: "system-ui, -apple-system, Segoe UI, sans-serif", size: 12},
+    font: {family: "system-ui, -apple-system, Segoe UI, sans-serif", size: 12, color: cssv("--text-2")},
     legend: {orientation: "h", y: 1.0, yanchor: "bottom", x: 1, xanchor: "right", bgcolor: "rgba(0,0,0,0)"},
-    hovermode: "x unified", xaxis: {showgrid: true, zeroline: false}, yaxis: {showgrid: true, zeroline: false, rangemode: "tozero"}
+    hoverlabel: {bgcolor: cssv("--card"), bordercolor: cssv("--line"), font: {color: cssv("--text")}}, hovermode: "x unified"
   }, layout);
-  lay.xaxis = Object.assign({showgrid: true, zeroline: false}, layout.xaxis);
-  lay.yaxis = Object.assign({showgrid: true, zeroline: false, rangemode: "tozero"}, layout.yaxis);
-  if (xlog) Object.assign(lay.xaxis, {type: "log", tickvals: xlog, ticktext: xlog.map(G)});
+  for (const k of new Set(["xaxis", "yaxis", ...Object.keys(layout).filter(k => /^[xy]axis\d*$/.test(k))]))
+    lay[k] = Object.assign({showgrid: true, zeroline: false, gridcolor: grid, linecolor: grid}, k[0] === "y" ? {rangemode: "tozero"} : {}, layout[k]);
+  if (xlog)                              // explicit range: shapes (the SLO band) would otherwise stretch the autorange
+    Object.assign(lay.xaxis, {type: "log", tickvals: xlog, ticktext: xlog.map(G), range: [Math.log10(xlog[0] / 1.25), Math.log10(xlog[xlog.length - 1] * 1.25)]});
+  if (ylog && logAxis) { lay.yaxis.type = "log"; delete lay.yaxis.rangemode; }
+  for (const k of ["x", "y"]) {          // log value axes: full labels on a 1-2-5 grid instead of plotly's bare "2 5" digits
+    const ax = lay[k + "axis"];
+    if (ax.type !== "log" || ax.tickvals) continue;
+    const v = traces.flatMap(t => t[k] || []).filter(n => n > 0), lo = Math.min(...v), hi = Math.max(...v);
+    ax.tickvals = [];
+    for (let e = Math.floor(Math.log10(lo)); e <= Math.ceil(Math.log10(hi)); e++)
+      for (const m of [1, 2, 5]) if (m * 10 ** e >= lo / 2 && m * 10 ** e <= hi * 2) ax.tickvals.push(Number((m * 10 ** e).toPrecision(1)));
+    ax.ticktext = ax.tickvals.map(n => n.toLocaleString("en-US"));
+  }
   const id = "ch" + queue.length;
   queue.push([id, traces, lay]);
-  return `<div class="card"><h3>${esc(title)}</h3><div id="${id}"></div></div>`;
+  return `<div class="card${wide ? " wide" : ""}"><h3>${esc(title)}</h3><div id="${id}" style="min-height:${height}px"></div></div>`;
 }
 
 const line = (x, y, name, color, dash) => ({type: "scatter", mode: "lines+markers", x, y, name, connectgaps: false,
   line: {color, width: 2, dash: dash || "solid"}, marker: {size: 8}});
 const plain = (x, y, name, color, extra) => { const t = {...line(x, y, name, color), mode: "lines", ...extra}; delete t.marker; return t; };
+const add = (lay, shape, note) => { lay.shapes = [...(lay.shapes || []), shape]; lay.annotations = [...(lay.annotations || []), {showarrow: false, font: {size: 11}, ...note}]; return lay; };
+const SLO_LINE = {color: SLO_COLOR, width: 1.5, dash: "dash"};
 
-// SLO horizontal line (+ label) in data coords of y
-const sloLine = (y, label) => ({
-  shapes: [{type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: y, y1: y, line: {color: SLO_COLOR, width: 1.5, dash: "dash"}}],
-  annotations: [{xref: "paper", x: 0, xanchor: "left", yref: "y", y, yanchor: "bottom", text: `SLO ${label}`, showarrow: false, font: {color: SLO_COLOR}}]
-});
-const withSlo = (lay, y, label) => { const s = sloLine(y, label); return {...lay, shapes: s.shapes, annotations: s.annotations}; };
+// SLO limit across a value axis. On a log axis shapes take data values but annotations take log10.
+const sloH = (lay, y, label, log) => add(lay, {type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: y, y1: y, line: SLO_LINE},
+  {xref: "paper", x: 0, xanchor: "left", yref: "y", y: log ? Math.log10(y) : y, yanchor: "bottom", text: `SLO ${label}`});
+
+// shade the load levels beyond the SLO capacity (x is the log load axis of chart())
+function band(lay, run) {
+  const st = stages(run), rec = recommend(run), i = rec ? st.findIndex(s => s.level === rec.level) : -1, n = st.length;
+  if (i === n - 1) return lay;
+  const x0 = i < 0 ? st[0].level / 1.25 : Math.sqrt(st[i].level * st[i + 1].level);
+  return add(lay, {type: "rect", xref: "x", yref: "paper", x0, x1: st[n - 1].level * 1.25, y0: 0, y1: 1, fillcolor: "rgba(227,73,72,0.09)", line: {width: 0}, layer: "below"},
+    {xref: "x", x: Math.log10(x0), xanchor: "left", yref: "paper", y: 1, yanchor: "top", text: " SLO dışı"});
+}
+
+// every percentile at every load level as a multiple of its SLO: blue = below, gray = at the limit, red = above
+function sloMap(run) {
+  const st = stages(run), slo = run.config.slo;
+  const rows = [["TPOT", "tpot", slo.tpot_ms], ["TTFT", "ttft", slo.ttft_ms]].flatMap(([n, k, lim]) =>
+    ["p99", "p95", "p90", "p50"].map(p => [`${n} ${p}`, s => g(s, k, p), lim]));          // first row is drawn at the bottom
+  const cell = fn => rows.map(([, val, lim]) => st.map(s => { const v = val(s); return v == null ? null : fn(v, lim); }));
+  const poles = isDark() ? ["#338ced", "#383838", "#e34948"] : ["#1b64be", "#efefef", "#c62828"];
+  return chart("SLO haritası — her yüzdelik, hedefin kaç katı? (mavi = altında, kırmızı = aşıyor)", [{
+    type: "heatmap", x: st.map(s => lvl(run, s.level)), y: rows.map(r => r[0]), xgap: 2, ygap: 2, zmin: -2, zmax: 2,
+    z: cell((v, lim) => Math.max(-2, Math.min(2, Math.log2(v / lim)))), customdata: cell((v, lim) => v / lim),
+    text: cell(v => f(v, v < 100 ? 1 : 0)), texttemplate: "%{text}", colorscale: poles.map((c, i) => [i / 2, c]),
+    colorbar: {tickvals: [-2, -1, 0, 1, 2], ticktext: ["≤ ¼×", "½×", "SLO", "2×", "≥ 4×"], thickness: 10, outlinewidth: 0},
+    hovertemplate: "%{y} @ %{x}<br>%{text} ms · SLO'nun %{customdata:.2f} katı<extra></extra>"}],
+    {xaxis: {type: "category", showgrid: false}, yaxis: {type: "category", showgrid: false}, hovermode: "closest", margin: {l: 72, r: 8, t: 12, b: 32}});
+}
+
+// cumulative distribution of one per-request value (column of stage.samples) at every load level
+function ecdf(run, col, title, xt, limit, label, digits) {
+  const st = stages(run).filter(s => (s.samples || []).some(r => r[col] != null)), color = ordinal(st.length);
+  if (!st.length) return "";
+  const tr = st.map((s, i) => {
+    const v = s.samples.map(r => r[col]).filter(x => x != null).sort((a, b) => a - b), n = v.length, step = Math.ceil(n / 400), x = [], y = [];
+    v.forEach((val, j) => { if (j % step === 0 || j === n - 1) { x.push(val); y.push((j + 1) / n * 100); } });
+    return {type: "scatter", mode: "lines", x, y, name: lvl(run, s.level), line: {color: color[i], width: 2, shape: "hv"},
+      hovertemplate: `isteklerin %{y:.0f}%'i ≤ %{x:,.${digits}f} ${xt}<extra>${esc(lvl(run, s.level))}</extra>`};
+  });
+  const lay = {xaxis: {title: {text: xt}, type: logAxis ? "log" : "linear"}, yaxis: {title: {text: "% istek"}, range: [0, 103]}, hovermode: "closest"};
+  tr.push({type: "scatter", mode: "lines", x: [limit, limit], y: [0, 103], name: `SLO ${label}`, line: SLO_LINE, hoverinfo: "skip"});
+  return chart(title, tr, lay);
+}
+
+// per-request input length against TTFT: the slope is prefill cost, the vertical spread is queueing
+function prefillScatter(run) {
+  const st = stages(run).filter(s => (s.samples || []).some(r => r[3] != null)), color = ordinal(st.length);
+  const ins = st.flatMap(s => s.samples.map(r => r[3]).filter(v => v != null));
+  if (!ins.length || ins.every(v => v === ins[0])) return "";
+  const type = ins.length > 3000 ? "scattergl" : "scatter";
+  const tr = st.map((s, i) => { const rows = s.samples.filter(r => r[3] != null); return {
+    type, mode: "markers", x: rows.map(r => r[3]), y: rows.map(r => r[0]), name: lvl(run, s.level), marker: {color: color[i], size: 6, opacity: 0.75},
+    hovertemplate: `giriş %{x} token · TTFT %{y:,.0f} ms<extra>${esc(lvl(run, s.level))}</extra>`}; });
+  return chart("Girdi uzunluğu ↔ TTFT — her nokta bir istek (eğim = prefill, dikey yayılma = kuyruk)", tr,
+    sloH({xaxis: {title: {text: "giriş token"}}, yaxis: {title: {text: "TTFT ms"}}, hovermode: "closest"}, run.config.slo.ttft_ms, `${G(run.config.slo.ttft_ms)} ms`, logAxis), {ylog: true});
+}
 
 function singleCharts(run) {
   const st = stages(run), slo = run.config.slo, rec = recommend(run), x = st.map(s => s.level), xl = levelsOf([run]);
-  const xt = `Yük (${unit(run)})`, out = [];
+  const xt = `Yük (${unit(run)})`, out = [], card = cssv("--card");
   const hasSteady = st.some(s => s.steady_out_tok_per_s != null), hasTtfo = st.some(s => s.ttfo);
+  const axes = yt => ({xaxis: {title: {text: xt}}, yaxis: {title: {text: yt}}});
 
-  let tr, lay = {xaxis: {title: {text: xt}}, yaxis: {title: {text: "token / s"}}, showlegend: hasSteady};
+  let tr;
   if (hasSteady) {
     tr = [line(x, st.map(s => num(s.steady_out_tok_per_s)), "Çıkış tok/s (kararlı)", C[0]),
           line(x, st.map(s => s.out_tok_per_s), "Çıkış tok/s (aşama ortalaması)", C[0], "dot")];
     tr[1].marker.size = 6;
   } else tr = [line(x, st.map(s => s.out_tok_per_s), "Çıkış tok/s", C[0])];
-  if (rec) {
-    const lx = Math.log10(rec.level);          // shapes/annotations use log10 coords on log axes
-    lay.shapes = [{type: "line", xref: "x", x0: lx, x1: lx, yref: "paper", y0: 0, y1: 1, line: {color: C[5], width: 1.5, dash: "dash"}}];
-    lay.annotations = [{xref: "x", x: lx, xanchor: "right", yref: "paper", y: 1, yanchor: "top", text: "SLO sınırı", showarrow: false, font: {color: C[5]}}];
-  }
-  out.push(chart("Throughput — yük arttıkça sistem ne kadar üretiyor?", tr, lay, {xlog: xl}));
+  out.push(chart("Throughput — yük arttıkça sistem ne kadar üretiyor?", tr, band({...axes("token / s"), showlegend: hasSteady}, run), {xlog: xl}));
+
+  out.push(sloMap(run));
 
   tr = ["p50", "p95", "p99"].map((p, i) => line(x, st.map(s => s.ttft[p]), `TTFT ${p}`, C[i]));
   if (hasTtfo) tr.push(line(x, st.map(s => g(s, "ttfo", "p95")), "TTFO p95", C[3], "dash"));
-  out.push(chart("TTFT — ilk token'a kadar bekleme", tr,
-    withSlo({xaxis: {title: {text: xt}}, yaxis: {title: {text: "ms"}}}, slo.ttft_ms, `${G(slo.ttft_ms)} ms`), {xlog: xl}));
+  out.push(chart("TTFT — ilk token'a kadar bekleme", tr, band(sloH(axes("ms"), slo.ttft_ms, `${G(slo.ttft_ms)} ms`, logAxis), run), {xlog: xl, ylog: true}));
 
   tr = ["p50", "p95"].map((p, i) => line(x, st.map(s => g(s, "tpot", p)), `TPOT ${p}`, C[i]));
   tr.push(line(x, st.map(s => g(s, "itl", "p99")), "ITL p99", C[2], "dot"));
-  out.push(chart("TPOT / ITL — token başına üretim süresi", tr,
-    withSlo({xaxis: {title: {text: xt}}, yaxis: {title: {text: "ms / token"}}}, slo.tpot_ms, `${G(slo.tpot_ms)} ms`), {xlog: xl}));
+  out.push(chart("TPOT / ITL — token başına üretim süresi", tr, band(sloH(axes("ms / token"), slo.tpot_ms, `${G(slo.tpot_ms)} ms`), run), {xlog: xl}));
 
   tr = ["p50", "p95"].map((p, i) => line(x, st.map(s => s.e2e[p] / 1000), `E2E ${p}`, C[i]));
-  out.push(chart("Uçtan uca yanıt süresi", tr, {xaxis: {title: {text: xt}}, yaxis: {title: {text: "saniye"}}}, {xlog: xl}));
-
-  out.push(chart("Verim ↔ kullanıcı deneyimi dengesi (sağ üst = iyi)", [{
-    type: "scatter", mode: "lines+markers+text", x: st.map(tok), y: st.map(s => s.user_tok_per_s), text: st.map(s => lvl(run, s.level)),
-    textposition: "top right", line: {color: C[0], width: 2}, marker: {size: 8}, name: run.name,
-    hovertemplate: "%{text}<br>sistem %{x:,.0f} tok/s<br>kullanıcı %{y:.1f} tok/s<extra></extra>"}],
-    {xaxis: {title: {text: "Sistem throughput (tok/s)"}}, yaxis: {title: {text: "Kullanıcı başına tok/s"}}, hovermode: "closest", showlegend: false}));
+  out.push(chart("Uçtan uca yanıt süresi", tr, band(axes("saniye"), run), {xlog: xl, ylog: true}));
 
   out.push(chart("Goodput — SLO'yu karşılayan isteklerin oranı (yeşil ≥ %90)", [{
     type: "bar", x: x.map(G), y: st.map(s => s.goodput_pct), name: "Goodput %",
@@ -220,51 +286,66 @@ function singleCharts(run) {
     text: st.map(s => `${s.goodput_pct.toFixed(0)}%`), textposition: "outside", cliponaxis: false}],
     {xaxis: {title: {text: xt}, type: "category"}, yaxis: {title: {text: "% istek"}, range: [0, 110]}, showlegend: false}));
 
+  // label a point unless the next one sits on top of it; the SLO capacity point gets a ring
+  const tx = st.map(tok), ty = st.map(s => s.user_tok_per_s), near = (v, i) => Math.abs(v[i + 1] - v[i]) < 0.05 * (Math.max(...v) - Math.min(...v) || 1);
+  const isRec = s => rec && s.level === rec.level;
+  out.push(chart("Verim ↔ kullanıcı deneyimi dengesi (sağ üst = iyi)", [{
+    type: "scatter", mode: "lines+markers+text", x: tx, y: ty, customdata: st.map(s => lvl(run, s.level)), name: run.name,
+    text: st.map((s, i) => i < st.length - 1 && near(tx, i) && near(ty, i) ? "" : lvl(run, s.level) + (isRec(s) ? " · SLO sınırı" : "")),
+    textposition: "top right", line: {color: C[0], width: 2}, cliponaxis: false,
+    marker: {size: st.map(s => isRec(s) ? 14 : 8), color: st.map(s => isRec(s) ? card : C[0]), line: {color: C[0], width: st.map(s => isRec(s) ? 3 : 0)}},
+    hovertemplate: "%{customdata}<br>sistem %{x:,.0f} tok/s<br>kullanıcı %{y:.1f} tok/s<extra></extra>"}],
+    {xaxis: {title: {text: "Sistem throughput (tok/s)"}}, yaxis: {title: {text: "Kullanıcı başına tok/s"}}, hovermode: "closest", showlegend: false}));
+
   const sv = st.filter(s => s.server && s.server.prefill_ms != null);
   let src, bars;
   if (sv.length) {
     src = "sunucu (vLLM /metrics)";
     bars = [["queue_ms", "Kuyruk"], ["prefill_ms", "Prefill"], ["decode_ms", "Decode"]].map(([k, name], i) => ({
-      type: "bar", x: sv.map(s => lvl(run, s.level)), y: sv.map(s => s.server[k] || 0), name,
-      marker: {color: C[i], line: {width: 2, color: "rgba(0,0,0,0)"}}}));
+      type: "bar", x: sv.map(s => lvl(run, s.level)), y: sv.map(s => s.server[k] || 0), name, marker: {color: C[i], line: {width: 1, color: card}}}));
   } else {
     src = "istemci (TTFT = kuyruk + prefill + ağ)";
     bars = [["ttft", "İlk token (TTFT)"], ["decode", "Decode"]].map(([k, name], i) => ({
-      type: "bar", x: st.map(s => lvl(run, s.level)), y: st.map(s => s[k].mean), name, marker: {color: C[i]}}));
+      type: "bar", x: st.map(s => lvl(run, s.level)), y: st.map(s => s[k].mean), name, marker: {color: C[i], line: {width: 1, color: card}}}));
   }
   out.push(chart(`İstek süresi dağılımı — ${src}`, bars, {barmode: "stack", bargap: 0.35, yaxis: {title: {text: "ortalama ms"}}}));
 
-  if (st.some(s => (s.samples || []).length)) {
-    tr = st.map(s => ({type: "box", y: (s.samples || []).map(r => r[0]), name: lvl(run, s.level), marker: {color: C[0]}, boxpoints: false, line: {width: 1.5}}));
-    out.push(chart("TTFT dağılımı — kutu: p25–p75, bıyık: uç değerler", tr,
-      withSlo({yaxis: {title: {text: "TTFT ms"}}, showlegend: false, hovermode: "closest"}, slo.ttft_ms, `${G(slo.ttft_ms)} ms`)));
-  }
-  return out;
+  out.push(ecdf(run, 0, "TTFT dağılımı — isteklerin yüzde kaçı şu süreden önce başladı?", "ms", slo.ttft_ms, `${G(slo.ttft_ms)} ms`, 0),
+    ecdf(run, 1, "TPOT dağılımı — isteklerin yüzde kaçı şu hızdan iyi aktı?", "ms / token", slo.tpot_ms, `${G(slo.tpot_ms)} ms`, 1),
+    prefillScatter(run));
+  return out.filter(Boolean);
 }
 
 function timeline(run) {
   const ts = run.timeseries || [], gs = run.gpu_series || [];
   if (!ts.length) return "";
-  const t = ts.map(p => p.t), tr = [];
-  [["inflight", "İstemcide açık istek"], ["running", "vLLM çalışan"], ["waiting", "vLLM kuyrukta"]].forEach(([k, name], i) => {
-    if (ts.some(p => p[k] != null)) tr.push(plain(t, ts.map(p => p[k] ?? null), name, C[i]));
+  const t = ts.map(p => p.t), has = k => ts.some(p => p[k] != null), col = k => ts.map(p => p[k] ?? null), panels = [];
+  let tr = [["inflight", "İstemcide açık istek"], ["running", "vLLM çalışan"], ["waiting", "vLLM kuyrukta"]].flatMap(([k, name], i) => has(k) ? [plain(t, col(k), name, C[i])] : []);
+  if (tr.length) panels.push(["İstek sayısı", tr]);
+  if (has("tok_s")) panels.push(["Canlı çıkış (token / s)", [plain(t, col("tok_s"), "Çıkış tok/s", C[4], {fill: "tozeroy", fillcolor: "rgba(232,123,164,0.18)"})]]);
+  tr = has("kv") ? [plain(t, col("kv"), "KV cache %", C[3])] : [];
+  if (gs.length) tr.push(plain(gs.map(p => p.t), gs.map(p => p.util), "GPU util %", C[6]));
+  if (tr.length) panels.push(["Doluluk (%)", tr, {range: [0, 105]}]);
+
+  // stacked panels on one shared time axis (never two y scales in one panel)
+  const n = panels.length, gap = 0.09, h = (1 - gap * (n - 1)) / n, lay = {margin: {l: 56, r: 16, t: 56, b: 40}, shapes: [], annotations: []}, out = [];
+  panels.forEach(([title, traces, yax], i) => {
+    const k = i ? i + 1 : "", top = 1 - i * (h + gap);
+    lay["xaxis" + k] = {anchor: "y" + k, showticklabels: i === n - 1, ...(i ? {matches: "x"} : {}), ...(i === n - 1 ? {title: {text: "test başından itibaren saniye"}} : {})};
+    lay["yaxis" + k] = {anchor: "x" + k, domain: [top - h, top], ...yax};
+    lay.annotations.push({xref: "paper", yref: "paper", x: 0, xanchor: "left", y: top, yanchor: "bottom", text: title, showarrow: false, font: {size: 12}});
+    traces.forEach(x => out.push({...x, xaxis: "x" + k, yaxis: "y" + k}));
   });
-  if (ts.some(p => p.kv != null)) tr.push(plain(t, ts.map(p => p.kv ?? null), "KV cache %", C[3], {xaxis: "x2", yaxis: "y2"}));
-  if (gs.length) tr.push(plain(gs.map(p => p.t), gs.map(p => p.util), "GPU util %", C[6], {xaxis: "x2", yaxis: "y2"}));
-  const shapes = [], ann = [
-    {xref: "paper", yref: "paper", x: 0, xanchor: "left", y: 1, yanchor: "bottom", text: "İstek sayısı", showarrow: false, font: {size: 12}},
-    {xref: "paper", yref: "paper", x: 0, xanchor: "left", y: 0.4, yanchor: "bottom", text: "Doluluk (%)", showarrow: false, font: {size: 12}}];
+  const span = t[t.length - 1] - t[0] || 1;
+  let lastLabel = -Infinity;
   run.stages.forEach((s, i) => {
     if (s.t_start == null) return;
-    if (i % 2) shapes.push({type: "rect", xref: "x", yref: "paper", x0: s.t_start, x1: s.t_end, y0: 0, y1: 1, fillcolor: "rgba(136,136,136,0.12)", line: {width: 0}, layer: "below"});
-    ann.push({xref: "x", yref: "paper", x: s.t_start, xanchor: "left", y: 1, yanchor: "top", text: lvl(run, s.level), showarrow: false, font: {size: 10}});
+    if (i % 2) lay.shapes.push({type: "rect", xref: "x", yref: "paper", x0: s.t_start, x1: s.t_end, y0: 0, y1: 1, fillcolor: "rgba(136,136,136,0.12)", line: {width: 0}, layer: "below"});
+    if (s.t_start - lastLabel < 0.035 * span) return;          // skip labels that would overlap the previous one
+    lastLabel = s.t_start;
+    lay.annotations.push({xref: "x", yref: "paper", x: s.t_start, xanchor: "left", y: 1, yanchor: "top", text: lvl(run, s.level), showarrow: false, font: {size: 10}});
   });
-  return chart("Zaman çizelgesi — yük, kuyruk, KV cache ve GPU", tr, {
-    margin: {l: 56, r: 16, t: 56, b: 40}, shapes, annotations: ann,
-    xaxis: {showticklabels: false, anchor: "y"}, yaxis: {domain: [0.5, 1], anchor: "x"},
-    xaxis2: {matches: "x", anchor: "y2", showgrid: true, zeroline: false, title: {text: "test başından itibaren saniye"}},
-    yaxis2: {domain: [0, 0.4], anchor: "x2", range: [0, 105], showgrid: true, zeroline: false}
-  }, {height: 460}).replace('class="card"', 'class="card wide"');
+  return chart("Zaman çizelgesi — yük, kuyruk, canlı throughput, KV cache ve GPU", out, lay, {height: 140 + 170 * n, wide: true});
 }
 
 function compareCharts(runs) {
@@ -272,19 +353,27 @@ function compareCharts(runs) {
   const steadyAll = runs.every(r => stages(r).every(s => s.steady_out_tok_per_s != null));
   const specs = [
     ["Throughput (çıkış tok/s)", "token / s", s => steadyAll ? s.steady_out_tok_per_s : s.out_tok_per_s],
-    ["TTFT p95", "ms", s => s.ttft.p95], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95")], ["Goodput %", "% istek", s => s.goodput_pct]];
-  for (const [title, yt, fn] of specs) {
+    ["Goodput %", "% istek", s => s.goodput_pct],
+    ["TTFT p95", "ms", s => s.ttft.p95, slo.ttft_ms], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95"), slo.tpot_ms],
+    ["Uçtan uca yanıt süresi p95", "saniye", s => s.e2e.p95 / 1000]];
+  for (const [title, yt, fn, lim] of specs) {
     const tr = runs.map((r, i) => { const st = stages(r); return line(st.map(s => s.level), st.map(fn), r.name, C[i % C.length]); });
-    let lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: yt}}};
-    if (title === "TTFT p95") lay = withSlo(lay, slo.ttft_ms, `${G(slo.ttft_ms)} ms`);
-    if (title === "TPOT p95") lay = withSlo(lay, slo.tpot_ms, `${G(slo.tpot_ms)} ms`);
-    out.push(chart(title, tr, lay, {xlog: xl}));
+    const ylog = yt === "ms" || yt === "saniye", lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: yt}}};
+    out.push(chart(title, tr, lim ? sloH(lay, lim, `${G(lim)} ms`, ylog && logAxis) : lay, {xlog: xl, ylog}));
   }
   const tr = runs.map((r, i) => { const st = stages(r); return {
     type: "scatter", mode: "lines+markers", x: st.map(tok), y: st.map(s => s.user_tok_per_s), name: r.name, text: st.map(s => lvl(r, s.level)),
     line: {color: C[i % C.length], width: 2}, marker: {size: 8}, hovertemplate: "%{text}<br>sistem %{x:,.0f} tok/s<br>kullanıcı %{y:.1f} tok/s"}; });
   out.push(chart("Verim ↔ kullanıcı deneyimi (sağ üst = iyi)", tr,
     {xaxis: {title: {text: "Sistem throughput (tok/s)"}}, yaxis: {title: {text: "Kullanıcı başına tok/s"}}, hovermode: "closest"}));
+
+  // headline numbers side by side: one bar per run (its colour), grouped by measure
+  const cats = ["SLO noktasında tok/s", "Tepe tok/s"], card = cssv("--card");
+  const bars = runs.map((r, i) => { const st = stages(r), rec = recommend(r), y = [rec ? rec.out_tok_per_s : 0, st.length ? tok(maxBy(st, tok)) : 0]; return {
+    type: "bar", x: cats, y, name: r.name, text: y.map(v => v ? f(v) : "SLO yok"), textposition: "outside", cliponaxis: false,
+    marker: {color: C[i % C.length], cornerradius: 4, line: {width: 1, color: card}}}; });
+  out.unshift(chart("Kapasite özeti — SLO içinde ve tepe noktada üretim", bars,
+    {barmode: "group", bargap: 0.3, yaxis: {title: {text: "token / s"}}, hovermode: "closest"}, {wide: true}));
   return out;
 }
 
@@ -364,6 +453,7 @@ function render(runs) {
   let warns = (run.warnings || []).map(w => `<li class="warn">${esc(w)}</li>`).join("");
   if (run.error) warns += `<li class="warn">Hata: ${esc(run.error)}</li>`;
   const charts = stages(run).length ? singleCharts(run) : [], tl = timeline(run);
+  if (charts.length % 2) charts[charts.length - 1] = charts[charts.length - 1].replace('class="card"', 'class="card wide"');   // no hole in the grid
   const body = `<div class="kpis">${tiles}</div><h2>Ne anlama geliyor?</h2><div class="insights"><ul>${insights(run).map(i => `<li>${i}</li>`).join("")}${warns}</ul></div>` +
     `<h2>Grafikler</h2><div class="grid">${charts.join("")}${tl}</div><h2>Seviye bazında sonuçlar</h2>${stageTable(run)}` +
     `<h2>Test ayarları</h2>${configBlock(run)}<h2>Terimler</h2>${GLOSSARY}`;
@@ -372,36 +462,35 @@ function render(runs) {
 
 // ---------------------------------------------------------------- theme
 
-function paint() {
-  const cs = getComputedStyle(document.documentElement), fg = cs.getPropertyValue("--text-2").trim(), grid = cs.getPropertyValue("--grid").trim();
-  document.querySelectorAll(".js-plotly-plot").forEach(d => {
-    const u = {"font.color": fg};
-    Object.keys(d.layout).filter(k => /^[xy]axis\d*$/.test(k)).forEach(k => { u[k + ".gridcolor"] = grid; u[k + ".linecolor"] = grid; });
-    Plotly.relayout(d, u);
-  });
+const RUNS = [JSON.parse(document.getElementById("runs").textContent)].flat();
+const $ = id => document.getElementById(id);
+
+function draw() {                        // (re)build everything: colours depend on the theme, axes on the log switch
+  document.querySelectorAll(".js-plotly-plot").forEach(d => Plotly.purge(d));
+  queue = [];
+  try {
+    const [title, sub, body] = render(RUNS);
+    document.title = title;
+    $("ttl").textContent = title;
+    $("sub").innerHTML = sub;
+    $("body").innerHTML = body;
+    const dates = [...new Set(RUNS.map(r => (r.created || "").slice(0, 10)).filter(Boolean))];
+    $("foot").textContent = "Inference Bench · ibench" + (dates.length ? " · " + dates.join(", ") : "");
+    queue.forEach(([id, tr, lay]) => Plotly.newPlot(id, tr, lay, PCFG));
+  } catch (e) {
+    $("body").innerHTML = `<p class="warn">Rapor oluşturulamadı: ${esc(e && e.message)}</p>`;
+    throw e;
+  }
 }
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem("llmbench-theme", t); } catch (e) {}
-  document.getElementById("tt").textContent = t === "dark" ? "☀ Açık" : "☾ Koyu";
-  paint();
+  $("tt").textContent = t === "dark" ? "☀ Açık" : "☾ Koyu";
+  draw();
 }
-document.getElementById("tt").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+$("tt").onclick = () => setTheme(isDark() ? "light" : "dark");
+$("lg").onclick = () => { logAxis = !logAxis; $("lg").textContent = "Gecikme ekseni: " + (logAxis ? "log" : "lineer"); draw(); };
 
-try {
-  const runs = JSON.parse(document.getElementById("runs").textContent);
-  const [title, sub, body] = render(Array.isArray(runs) ? runs : [runs]);
-  document.title = title;
-  document.getElementById("ttl").textContent = title;
-  document.getElementById("sub").innerHTML = sub;
-  document.getElementById("body").innerHTML = body;
-  const dates = [...new Set((Array.isArray(runs) ? runs : [runs]).map(r => (r.created || "").slice(0, 10)).filter(Boolean))];
-  document.getElementById("foot").textContent = "Inference Bench · ibench" + (dates.length ? " · " + dates.join(", ") : "");
-  queue.forEach(([id, tr, lay]) => Plotly.newPlot(id, tr, lay, PCFG));
-} catch (e) {
-  document.getElementById("body").innerHTML = `<p class="warn">Rapor oluşturulamadı: ${esc(e && e.message)}</p>`;
-  throw e;
-}
 let t0 = "light"; try { t0 = localStorage.getItem("llmbench-theme") || "light"; } catch (e) {}
 setTheme(t0 === "dark" ? "dark" : "light");
 </script>

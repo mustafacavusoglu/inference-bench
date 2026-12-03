@@ -19,3 +19,4 @@ requirements.txt
 /sweep-qwen.json
 /sweep-*/
 serve.log
+.DS_Store

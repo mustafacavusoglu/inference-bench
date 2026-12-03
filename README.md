@@ -23,6 +23,7 @@ Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölç
 ## İçindekiler
 
 - [Hızlı başlangıç (lokal)](#hızlı-başlangıç-lokal)
+- [Hazır binary (OpenShift pod, amd64 / arm64)](#hazır-binary-openshift-pod-amd64--arm64)
 - [CLI](#cli)
 - [Sunucu parametre sweep'i](#sunucu-parametre-sweepi)
 - [Endpoint tipleri](#endpoint-tipleri)
@@ -47,6 +48,38 @@ go test ./...          # yerleşik mock'a karşı uçtan uca test
 ```
 
 `ibench serve` açıldıktan sonra tarayıcıda `http://localhost:8080` adresine git, endpoint tipi olarak `url` seç, `http://localhost:8001` yaz, "Bağlantıyı test et" ile doğrula ve başlat. GPU gerekmez.
+
+## Hazır binary (OpenShift pod, amd64 / arm64)
+
+Derleme gerekmez: `bin/` altında statik (CGO'suz, bağımlılıksız) Linux binary'leri repoda durur. Pod'da Go, Python veya paket kurulumu gerekmez.
+
+| Dosya | Node mimarisi |
+|---|---|
+| `bin/ibench-linux-amd64` | x86_64 (Intel / AMD) |
+| `bin/ibench-linux-arm64` | aarch64 (ARM) |
+| `bin/ibench` | Küçük `sh` sarmalayıcı: `uname -m` ile doğru binary'yi seçer |
+
+Pod'un içinde (git olan bir imajda):
+
+```bash
+git clone --depth 1 https://github.com/mustafacavusoglu/inference-bench.git && cd inference-bench
+./bin/ibench version
+./bin/ibench run -f config.json -o /tmp/run.json -html /tmp/report.html
+```
+
+Pod'da git yoksa binary'yi dışarıdan kopyala (mimariyi `oc get node -o wide` ya da pod'da `uname -m` ile gör):
+
+```bash
+oc cp bin/ibench-linux-arm64 <pod>:/tmp/ibench
+oc exec <pod> -- /tmp/ibench run -f /tmp/config.json -o /tmp/run.json -html /tmp/report.html
+oc cp <pod>:/tmp/report.html report.html
+```
+
+Dikkat edilecekler:
+
+- OpenShift pod'larında çalışma dizini çoğunlukla yazılamaz. Çıktıları `/tmp` gibi yazılabilir bir yere ver; arayüz için `./bin/ibench serve -data /tmp/ibench-data`.
+- İstemcinin kendi CPU'su ölçümü etkiler. amd64 ve arm64 node'ları karşılaştırırken model endpoint'i aynı kalsın, yalnızca istemci pod'unun node'u değişsin (ya da tersi); ikisini birden değiştirme.
+- Binary'leri yeniden üretmek için: `make dist` (çıktı `bin/`). macOS ve Windows binary'leri repoda değil; GitHub Actions her push'ta artifact olarak, `v*` etiketinde Release olarak üretir.
 
 ## CLI
 
@@ -149,7 +182,15 @@ Tek HTML dosyası; plotly gömülü olduğu için air-gapped ortamda da açılı
 
 - KPI kutuları: SLO içindeki en yüksek yük seviyesi (önerilen kapasite), o noktadaki throughput, tepe throughput, tek kullanıcı TTFT'si, kullanıcı başına tok/s, hata oranı, GPU.
 - "Ne anlama geliyor" bölümü: kopma noktası ve nedeni (KV cache doldu, sunucu kuyruğu, decode yavaşlaması, preemption) düz dille.
-- Grafikler: throughput, TTFT, TPOT/ITL, E2E, throughput - kullanıcı başına hız dengesi, goodput, queue/prefill/decode dağılımı, TTFT box plot, yük + KV cache + GPU zaman çizelgesi.
+- Grafikler:
+  - Yük eksenli çizgiler: throughput, TTFT, TPOT/ITL, E2E. SLO kapasitesinin ötesindeki yük seviyeleri hafif kırmızı bantla ("SLO dışı") işaretlenir.
+  - SLO haritası: her yüzdelik (p50/p90/p95/p99) ve her yük seviyesi için değerin SLO'nun kaç katı olduğu. Mavi hedefin altında, gri sınırda, kırmızı üstünde.
+  - TTFT ve TPOT dağılım eğrileri (kümülatif): her yük seviyesinde isteklerin yüzde kaçının SLO'yu tuttuğu doğrudan okunur.
+  - Girdi uzunluğu ↔ TTFT: her nokta bir istek; eğim prefill maliyetini, dikey yayılma kuyruğu gösterir.
+  - Throughput - kullanıcı başına hız dengesi (SLO sınırı işaretli), goodput, queue/prefill/decode dağılımı.
+  - Zaman çizelgesi: açık istek ve sunucu kuyruğu, saniye saniye canlı çıkış tok/s, KV cache ve GPU.
+  - Karşılaştırma raporunda ek olarak kapasite özeti (SLO noktasında ve tepe tok/s, çalıştırma başına bir çubuk).
+- "Gecikme ekseni: log / lineer" düğmesi TTFT, E2E ve dağılım grafiklerinin eksenini değiştirir. Varsayılan log; düşük yükteki 60 ms ile aşırı yükteki 10 sn aynı grafikte okunur.
 - Seviye tablosu, config ve sözlük.
 
 ## Config örneği
@@ -444,4 +485,6 @@ Hepsi `ibench mock` demo verisidir.
 - `assets/sharegpt.jsonl`: gömülü ShareGPT alt kümesi
 - `openshift/`: OpenShift manifest'leri
 - `Dockerfile`: çok aşamalı imaj
+- `bin/`: hazır Linux binary'leri (amd64, arm64) ve mimari seçen `ibench` sarmalayıcısı
+- `Makefile`: `make dist` ile `bin/` altını yeniden üretir
 - `tools/prepare_sharegpt.py`: ShareGPT alt kümesini hazırlayan yardımcı betik

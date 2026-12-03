@@ -23,6 +23,7 @@ Only one benchmark runs at a time. Parallel runs would distort each other's meas
 ## Contents
 
 - [Quick start (local)](#quick-start-local)
+- [Prebuilt binaries (OpenShift pod, amd64 / arm64)](#prebuilt-binaries-openshift-pod-amd64--arm64)
 - [CLI](#cli)
 - [Server parameter sweep](#server-parameter-sweep)
 - [Endpoint types](#endpoint-types)
@@ -47,6 +48,38 @@ go test ./...          # end-to-end check against the built-in mock
 ```
 
 After `ibench serve` starts, open `http://localhost:8080`, pick the `url` endpoint type, enter `http://localhost:8001`, click "Test connection" (the button label in the UI is Turkish: "Bağlantıyı test et") and start. No GPU needed.
+
+## Prebuilt binaries (OpenShift pod, amd64 / arm64)
+
+No build needed: static Linux binaries (no CGO, no dependencies) are committed under `bin/`. The pod needs no Go, Python or package install.
+
+| File | Node architecture |
+|---|---|
+| `bin/ibench-linux-amd64` | x86_64 (Intel / AMD) |
+| `bin/ibench-linux-arm64` | aarch64 (ARM) |
+| `bin/ibench` | Small `sh` wrapper: picks the right binary with `uname -m` |
+
+Inside the pod (an image that has git):
+
+```bash
+git clone --depth 1 https://github.com/mustafacavusoglu/inference-bench.git && cd inference-bench
+./bin/ibench version
+./bin/ibench run -f config.json -o /tmp/run.json -html /tmp/report.html
+```
+
+If the pod has no git, copy the binary in (find the architecture with `oc get node -o wide`, or `uname -m` in the pod):
+
+```bash
+oc cp bin/ibench-linux-arm64 <pod>:/tmp/ibench
+oc exec <pod> -- /tmp/ibench run -f /tmp/config.json -o /tmp/run.json -html /tmp/report.html
+oc cp <pod>:/tmp/report.html report.html
+```
+
+Notes:
+
+- The working directory of an OpenShift pod is usually read-only. Write outputs to a writable path such as `/tmp`; for the UI use `./bin/ibench serve -data /tmp/ibench-data`.
+- The client's own CPU affects the measurement. When you compare amd64 and arm64 nodes, keep the model endpoint the same and move only the client pod (or the other way round); do not change both at once.
+- To rebuild the binaries: `make dist` (output in `bin/`). macOS and Windows binaries are not in the repo; GitHub Actions builds them as artifacts on every push and as a Release on a `v*` tag.
 
 ## CLI
 
@@ -164,7 +197,15 @@ A single HTML file; plotly is embedded, so it opens air-gapped. It has a light/d
 
 - KPI tiles: highest load level within SLO (recommended capacity), throughput at that point, peak throughput, single-user TTFT, per-user tok/s, error rate, GPU.
 - A plain-language "what does it mean" section: the breaking point and its cause (KV cache full, server queue, decode slowdown, preemptions).
-- Charts: throughput, TTFT, TPOT/ITL, E2E, throughput vs per-user speed trade-off, goodput, queue/prefill/decode breakdown, TTFT box plot, timeline of load + KV cache + GPU.
+- Charts:
+  - Lines over load: throughput, TTFT, TPOT/ITL, E2E. Load levels beyond the SLO capacity get a light red band ("SLO dışı").
+  - SLO map: for every percentile (p50/p90/p95/p99) at every load level, the value as a multiple of its SLO. Blue is below the target, gray at the limit, red above.
+  - Cumulative TTFT and TPOT distributions: read directly what share of requests meets the SLO at each load level.
+  - Input length vs TTFT: one dot per request; the slope is prefill cost, the vertical spread is queueing.
+  - Throughput vs per-user speed trade-off (SLO limit marked), goodput, queue/prefill/decode breakdown.
+  - Timeline: open requests and server queue, live output tok/s per second, KV cache and GPU.
+  - The comparison report adds a capacity summary (tok/s at the SLO point and at peak, one bar per run).
+- The "Gecikme ekseni: log / lineer" button switches the latency axis of the TTFT, E2E and distribution charts. Log is the default, so 60 ms at low load and 10 s under overload stay readable on one chart.
 - Per-level table, config and glossary.
 
 ## Config example
@@ -459,4 +500,6 @@ All are demo data from `ibench mock`.
 - `assets/sharegpt.jsonl`: embedded ShareGPT subset
 - `openshift/`: OpenShift manifests
 - `Dockerfile`: multi-stage image
+- `bin/`: prebuilt Linux binaries (amd64, arm64) and the `ibench` wrapper that picks the architecture
+- `Makefile`: `make dist` rebuilds `bin/`
 - `tools/prepare_sharegpt.py`: helper script that prepares the ShareGPT subset

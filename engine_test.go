@@ -67,6 +67,15 @@ func TestEndToEndMock(t *testing.T) {
 	if rec := recommend(r); rec == nil || rec.Level == 64 {
 		t.Fatal("recommendation", rec)
 	}
+	live := 0.0 // the live tok/s series must have seen the streamed tokens
+	for _, p := range r.Timeseries {
+		if p.TokS != nil {
+			live = max(live, *p.TokS)
+		}
+	}
+	if live <= 0 {
+		t.Fatal("no live tok/s in the timeseries")
+	}
 	if html := string(renderReport([][]byte{r.JSON(), r.JSON()})); !strings.Contains(html, `"stages":[`) || strings.Contains(html, "/*RUNS*/") {
 		t.Fatal("report not rendered")
 	}

@@ -239,6 +239,7 @@ type TSPoint struct {
 	Running  *float64 `json:"running"`
 	Waiting  *float64 `json:"waiting"`
 	KV       *float64 `json:"kv"`
+	TokS     *float64 `json:"tok_s,omitempty"` // tokens streamed to the client per second since the previous point
 }
 
 type GPUPoint struct {
@@ -828,6 +829,7 @@ type Runner struct {
 	rnd              *rand.Rand
 	vocab            []string
 	inflight         atomic.Int64
+	streamed         atomic.Int64 // content chunks received so far (≈ output tokens), for the live tok/s series
 	metricsMu        sync.Mutex
 	metrics          map[string][]float64
 	prom             *http.Client
@@ -970,6 +972,7 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 			r.SawReasoning = r.SawReasoning || thinking
 			r.Last = now
 			chunks++
+			rn.streamed.Add(1)
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -1093,10 +1096,15 @@ func (rn *Runner) scrapeNow(ctx context.Context) map[string][]float64 {
 func (rn *Runner) telemetryLoop(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	last, lastN := time.Now(), rn.streamed.Load()
 	for {
 		m := rn.scrapeNow(ctx)
 		p := TSPoint{T: round(time.Since(rn.t0).Seconds(), 1), Inflight: rn.inflight.Load(),
 			Running: mget(m, sum, mRunning...), Waiting: mget(m, sum, mWaiting...)}
+		if now, n := time.Now(), rn.streamed.Load(); now.Sub(last) > 100*time.Millisecond {
+			p.TokS = ptr(round(float64(n-lastN)/now.Sub(last).Seconds(), 1))
+			last, lastN = now, n
+		}
 		if kv := mget(m, mean, mKV...); kv != nil {
 			p.KV = ptr(round(*kv*100, 1))
 		}
