@@ -52,6 +52,7 @@ const usage = `ibench — Inference Bench
   ibench version
 
 API key for "run": "endpoint.api_key" in the config or IBENCH_API_KEY env.
+Extra headers for "run": "endpoint.headers": {"X-Name": "value"}; ${VAR} in a value is read from the env.
 `
 
 func main() {
@@ -161,6 +162,10 @@ func runCLI(cfgPath, out, html string) int {
 	}
 	if cfg.Endpoint.APIKey == "" {
 		cfg.Endpoint.APIKey = os.Getenv("IBENCH_API_KEY")
+	}
+	if err := expandHeaderEnv(cfg.Endpoint.Headers); err != nil {
+		log.Print(err)
+		return 2
 	}
 	id := newRunID()
 	if out == "" {

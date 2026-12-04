@@ -131,7 +131,31 @@ Arayüzdeki form ve config'teki `endpoint.type` aynı tipleri kullanır.
 
 - `api_key` Bearer olarak gönderilir (LiteLLM key'i veya OpenShift AI token'ı). Diske yazılmaz.
 - Self-signed Route'lar için `verify_tls` kapatılabilir.
+- `headers` ile endpoint'e giden her isteğe (`/v1/models`, `/metrics`, chat completions) ek HTTP header'ı eklenir. Ayrıntı: [Özel header'lar](#özel-headerlar).
 - "Bağlantıyı test et" butonu modelleri, `max_model_len` değerini ve `/metrics`'in erişilebilir olup olmadığını gösterir.
+
+### Özel header'lar
+
+API gateway, tenant ayrımı, özel auth header'ı (`X-Api-Key`, `api-key` gibi) veya Host tabanlı ingress yönlendirmesi gereken endpoint'ler için config'te `endpoint.headers` kullanın:
+
+```json
+"endpoint": {
+  "type": "url",
+  "url": "https://gateway.example.com",
+  "headers": {
+    "X-Tenant-Id": "ekip-a",
+    "X-Api-Key": "${GATEWAY_KEY}",
+    "Host": "llm.internal.example.com"
+  }
+}
+```
+
+- Header'lar endpoint'e giden her isteğe eklenir: `/v1/models`, `/metrics`, ısınma ve ölçüm istekleri. Prometheus/thanos isteklerine eklenmez.
+- `${DEGISKEN}` biçimi `ibench run` sırasında ortam değişkeninden okunur; gizli değerleri dosyaya yazmayın: `GATEWAY_KEY=... ./bin/ibench run -f config.json`. Değişken tanımlı değilse çalışma başlamaz (çıkış kodu 2). Web arayüzü bu açılımı yapmaz.
+- `headers` içindeki bir header, `api_key`'den üretilen `Authorization` header'ını ezer. `Host` isteğin host adını değiştirir (TLS SNI ve bağlantı adresi `url`'den gelir).
+- `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Connection` gibi header'lar ayarlanamaz. En fazla 50 header.
+- Değerler run dosyasına yazılmaz; run dosyası ve raporda yalnızca header adları görünür (değerler `***`).
+- Web arayüzünde: "Ek HTTP header'ları" kutusuna her satıra bir `Ad: değer`. Bu kutu tarayıcıda saklanmaz.
 
 ## Yük ve prompt ayarları
 

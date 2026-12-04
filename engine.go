@@ -49,6 +49,10 @@ type Endpoint struct {
 	APIKey     string `json:"api_key,omitempty"`
 	VerifyTLS  bool   `json:"verify_tls"`
 	MetricsURL string `json:"metrics_url"`
+	// Headers are sent with every request to the endpoint (/v1/models, /metrics, chat completions).
+	// A header here wins over the Authorization header made from api_key. "Host" sets the request host.
+	// Values are never persisted: the run file keeps only the header names.
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 type DatasetCfg struct {
@@ -155,6 +159,9 @@ func (c Config) validate() error {
 		return errors.New("SLO değerleri pozitif olmalı")
 	case strings.ContainsAny(c.Prometheus.GPUSelector, "{}"):
 		return errors.New("gpu_selector süslü parantez içeremez")
+	}
+	if err := validateHeaders(c.Endpoint.Headers); err != nil {
+		return err
 	}
 	for _, v := range l.Levels {
 		if v <= 0 || v > 4096 {
@@ -430,18 +437,92 @@ func newClient(ep Endpoint, maxConns int, timeout time.Duration) *http.Client {
 	return &http.Client{Transport: tr, Timeout: timeout}
 }
 
-func withAuth(req *http.Request, key string) *http.Request {
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+// reqAuth is what every request to the endpoint carries: the bearer key and the user's extra headers.
+type reqAuth struct {
+	key     string
+	headers map[string]string
+}
+
+func authOf(ep Endpoint) reqAuth { return reqAuth{key: ep.APIKey, headers: ep.Headers} }
+
+func withAuth(req *http.Request, a reqAuth) *http.Request {
+	if a.key != "" {
+		req.Header.Set("Authorization", "Bearer "+a.key)
+	}
+	for k, v := range a.headers {
+		if strings.EqualFold(k, "Host") {
+			req.Host = v
+		} else {
+			req.Header.Set(k, v)
+		}
 	}
 	return req
 }
 
-func listModels(ctx context.Context, c *http.Client, root, key string) ([]string, *int, error) {
+// Headers that would break HTTP framing or that ibench must set itself.
+var reservedHeaders = map[string]bool{"content-length": true, "transfer-encoding": true, "connection": true,
+	"content-type": true, "upgrade": true, "te": true, "trailer": true, "keep-alive": true}
+
+func validateHeaders(h map[string]string) error {
+	if len(h) > 50 {
+		return errors.New("endpoint.headers en fazla 50 header olabilir")
+	}
+	for k, v := range h {
+		if k == "" || strings.IndexFunc(k, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", r))
+		}) >= 0 {
+			return fmt.Errorf("endpoint.headers: geçersiz header adı %q", k)
+		}
+		if reservedHeaders[strings.ToLower(k)] {
+			return fmt.Errorf("endpoint.headers: %s header'ı ayarlanamaz", k)
+		}
+		if len(v) > 8192 || strings.ContainsAny(v, "\r\n\x00") {
+			return fmt.Errorf("endpoint.headers: %s değeri geçersiz (satır sonu içeremez, en fazla 8192 karakter)", k)
+		}
+	}
+	return nil
+}
+
+var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// expandHeaderEnv replaces ${VAR} in header values with environment variables, so a secret need not be
+// written into the config file. Only the CLI does this: the web server must not read its own environment
+// into values that go to a user-chosen URL.
+func expandHeaderEnv(h map[string]string) error {
+	for k, v := range h {
+		var missing string
+		h[k] = envRef.ReplaceAllStringFunc(v, func(m string) string {
+			name := envRef.FindStringSubmatch(m)[1]
+			val, ok := os.LookupEnv(name)
+			if !ok && missing == "" {
+				missing = name
+			}
+			return val
+		})
+		if missing != "" {
+			return fmt.Errorf("endpoint.headers: %s için %s ortam değişkeni tanımlı değil", k, missing)
+		}
+	}
+	return validateHeaders(h)
+}
+
+// redactHeaders keeps the header names and hides the values, for the run file.
+func redactHeaders(h map[string]string) map[string]string {
+	if len(h) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(h))
+	for k := range h {
+		out[k] = "***"
+	}
+	return out
+}
+
+func listModels(ctx context.Context, c *http.Client, root string, auth reqAuth) ([]string, *int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", root+"/v1/models", nil)
-	resp, err := c.Do(withAuth(req, key))
+	resp, err := c.Do(withAuth(req, auth))
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s erişilemiyor: %w", root, err)
 	}
@@ -483,14 +564,14 @@ func probe(ctx context.Context, ep Endpoint) (ProbeResult, error) {
 		return ProbeResult{}, err
 	}
 	c := newClient(ep, 4, 15*time.Second)
-	models, maxLen, err := listModels(ctx, c, root, ep.APIKey)
+	models, maxLen, err := listModels(ctx, c, root, authOf(ep))
 	if err != nil {
 		return ProbeResult{}, err
 	}
 	res := ProbeResult{BaseURL: root, Models: models, MaxModelLen: maxLen}
 	if metrics != "" {
 		res.MetricsURL = &metrics
-		m, _ := scrape(ctx, c, metrics, ep.APIKey)
+		m, _ := scrape(ctx, c, metrics, authOf(ep))
 		_, res.MetricsOK = m["vllm:num_requests_running"]
 	}
 	return res, nil
@@ -527,11 +608,11 @@ func parseMetrics(text string) map[string][]float64 {
 	return out
 }
 
-func scrape(ctx context.Context, c *http.Client, u, key string) (map[string][]float64, error) {
+func scrape(ctx context.Context, c *http.Client, u string, auth reqAuth) (map[string][]float64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
-	resp, err := c.Do(withAuth(req, key))
+	resp, err := c.Do(withAuth(req, auth))
 	if err != nil {
 		return nil, err
 	}
@@ -818,7 +899,7 @@ func vocabulary() []string {
 type Runner struct {
 	run     *Run
 	cfg     Config
-	apiKey  string
+	auth    reqAuth
 	dataDir string
 	save    func(*Run)
 
@@ -840,15 +921,16 @@ type Runner struct {
 }
 
 func NewRunner(id string, cfg Config, dataDir string, save func(*Run)) *Runner {
-	key := cfg.Endpoint.APIKey
+	auth := authOf(cfg.Endpoint)
 	cfg.Endpoint.APIKey = "" // never persisted
+	cfg.Endpoint.Headers = redactHeaders(cfg.Endpoint.Headers)
 	name := cfg.Name
 	if name == "" {
 		name = id
 	}
 	run := &Run{ID: id, Name: name, Status: "running", Created: nowISO(), Warnings: []string{}, Config: cfg,
 		Progress: Progress{Phase: "başlıyor"}, Stages: []Stage{}, Timeseries: []TSPoint{}, GPUSeries: []GPUPoint{}}
-	return &Runner{run: run, cfg: cfg, apiKey: key, dataDir: dataDir, save: save}
+	return &Runner{run: run, cfg: cfg, auth: auth, dataDir: dataDir, save: save}
 }
 
 func (rn *Runner) warn(msg string) {
@@ -893,7 +975,7 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", rn.root+"/v1/chat/completions", bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
-	withAuth(req, rn.apiKey)
+	withAuth(req, rn.auth)
 
 	rn.inflight.Add(1)
 	defer rn.inflight.Add(-1)
@@ -1084,7 +1166,7 @@ func (rn *Runner) scrapeNow(ctx context.Context) map[string][]float64 {
 	if rn.metricsURL == "" {
 		return nil
 	}
-	m, err := scrape(ctx, rn.client, rn.metricsURL, rn.apiKey)
+	m, err := scrape(ctx, rn.client, rn.metricsURL, rn.auth)
 	rn.metricsMu.Lock()
 	defer rn.metricsMu.Unlock()
 	if err == nil {
@@ -1122,7 +1204,7 @@ func (rn *Runner) promQuery(ctx context.Context, path string, params url.Values)
 	Values [][]any `json:"values"`
 }, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", rn.promURL+path+"?"+params.Encode(), nil)
-	withAuth(req, saToken())
+	withAuth(req, reqAuth{key: saToken()})
 	resp, err := rn.prom.Do(req)
 	if err != nil {
 		return nil, err
@@ -1310,7 +1392,7 @@ func (rn *Runner) prewarm(ctx context.Context, n int) {
 		go func() {
 			defer wg.Done()
 			req, _ := http.NewRequestWithContext(ctx, "GET", rn.root+"/v1/models", nil)
-			if resp, err := rn.client.Do(withAuth(req, rn.apiKey)); err == nil {
+			if resp, err := rn.client.Do(withAuth(req, rn.auth)); err == nil {
 				io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
 			}
@@ -1414,7 +1496,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 		top = int(maxOf(load.Levels))
 	}
 	rn.client = newClient(cfg.Endpoint, max(top, load.Warmup), 0)
-	models, maxLen, err := listModels(ctx, rn.client, rn.root, rn.apiKey)
+	models, maxLen, err := listModels(ctx, rn.client, rn.root, rn.auth)
 	if err != nil {
 		return err
 	}

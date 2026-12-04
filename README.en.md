@@ -146,7 +146,31 @@ The UI form and `endpoint.type` in the config use the same types.
 
 - `api_key` is sent as a Bearer token (a LiteLLM key or an OpenShift AI token). It is never written to disk.
 - `verify_tls` can be turned off for self-signed Routes.
+- `headers` adds HTTP headers to every request to the endpoint (`/v1/models`, `/metrics`, chat completions). See [Custom headers](#custom-headers).
 - The "Test connection" button lists the models, `max_model_len`, and whether `/metrics` is reachable.
+
+### Custom headers
+
+For endpoints behind an API gateway, with tenant routing, a non-Bearer auth header (`X-Api-Key`, `api-key`, ...) or Host-based ingress routing, use `endpoint.headers` in the config:
+
+```json
+"endpoint": {
+  "type": "url",
+  "url": "https://gateway.example.com",
+  "headers": {
+    "X-Tenant-Id": "team-a",
+    "X-Api-Key": "${GATEWAY_KEY}",
+    "Host": "llm.internal.example.com"
+  }
+}
+```
+
+- The headers go with every request to the endpoint: `/v1/models`, `/metrics`, warmup and measured requests. They are not sent to Prometheus/thanos.
+- `${VAR}` is read from the environment by `ibench run`, so secrets stay out of the file: `GATEWAY_KEY=... ./bin/ibench run -f config.json`. An unset variable stops the run before it starts (exit code 2). The web UI does not expand variables.
+- A header in `headers` overrides the `Authorization` header made from `api_key`. `Host` changes the request host (TLS SNI and the connection address still come from `url`).
+- `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Connection` and similar headers cannot be set. At most 50 headers.
+- Values are never written to the run file; the run file and the report show only the header names (values become `***`).
+- In the web UI: the "Ek HTTP header'ları" box, one `Name: value` per line. The browser does not store this box.
 
 ## Load and prompt settings
 

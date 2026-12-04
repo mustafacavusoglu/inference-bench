@@ -171,6 +171,10 @@ func (s *server) resolve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "geçersiz JSON")
 		return
 	}
+	if err := validateHeaders(req.Endpoint.Headers); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	res, err := probe(ctx, req.Endpoint)

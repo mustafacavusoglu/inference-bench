@@ -23,9 +23,10 @@ main{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:16px;pad
 .f.chk{flex-direction:row;align-items:center;gap:6px}
 label,.lbl{font-size:12px;color:var(--muted)}
 .chk label{color:var(--fg);font-size:13px}
-input,select,button{font:inherit;color:var(--fg)}
-input[type=text],input[type=number],input[type=password],select{background:var(--input);border:1px solid var(--border);border-radius:6px;padding:6px 8px;width:100%;min-width:0}
-input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
+input,select,button,textarea{font:inherit;color:var(--fg)}
+textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;resize:vertical}
+input[type=text],input[type=number],input[type=password],select,textarea{background:var(--input);border:1px solid var(--border);border-radius:6px;padding:6px 8px;width:100%;min-width:0}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
 button{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer}
 button:hover:not(:disabled){border-color:var(--accent)}
 button:disabled{opacity:.5;cursor:default}
@@ -85,6 +86,7 @@ a{color:var(--accent)}
     <div class="f" data-ep="service,pod"><label for="ep_port">Port</label><input type="number" id="ep_port" value="8080" min="1" max="65535"></div>
     <div class="f" data-ep="service,pod"><label for="ep_scheme">Şema</label><select id="ep_scheme"><option>http</option><option>https</option></select></div>
     <div class="f full"><label for="ep_key">API anahtarı / bearer token (opsiyonel)</label><input type="password" id="ep_key" autocomplete="new-password"></div>
+    <div class="f full"><label for="ep_headers">Ek HTTP header'ları (opsiyonel, her satıra bir tane: <code>Ad: değer</code>; kaydedilmez)</label><textarea id="ep_headers" rows="2" spellcheck="false" placeholder="X-Tenant-Id: ekip-a"></textarea></div>
     <div class="f full"><label for="model">Model <span data-ep="litellm">(zorunlu)</span></label>
       <input type="text" id="model" list="models" placeholder="boşsa otomatik algılanır"><datalist id="models"></datalist></div>
   </div>
@@ -218,11 +220,21 @@ function vis(){
 ['ep_type','ds_type','mode_c','mode_r'].forEach(id => $(id).addEventListener('change', vis));
 $('preset').onchange = e => { if (e.target.value) { [$('in_tok').value, $('out_tok').value] = e.target.value.split(','); } };
 
+function headers(){
+  const h = {};
+  for (const line of $('ep_headers').value.split('\n')) {
+    if (!line.trim()) continue;
+    const i = line.indexOf(':');
+    if (i < 1) throw new Error('Header satırı "Ad: değer" biçiminde olmalı: ' + line.trim());
+    h[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return h;
+}
 function endpoint(){
   return {
     type: $('ep_type').value, url: $('ep_url').value.trim(), name: $('ep_name').value.trim(), namespace: $('ep_ns').value.trim(),
     port: num('ep_port', 8080), scheme: $('ep_scheme').value, api_key: $('ep_key').value,
-    verify_tls: $('ep_verify').checked, metrics_url: $('ep_metrics').value.trim()
+    verify_tls: $('ep_verify').checked, metrics_url: $('ep_metrics').value.trim(), headers: headers()
   };
 }
 function config(){

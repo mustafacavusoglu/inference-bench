@@ -416,6 +416,7 @@ function configBlock(run) {
   const data = [
     ["Endpoint", `${c.endpoint.type} → ${rs.base_url || ""}`], ["Model", rs.model || c.model], ["max_model_len", rs.max_model_len],
     ["vLLM metrics", rs.metrics_url || "yok"], ["GPU sayısı", rs.gpus || "yok"],
+    ...(c.endpoint.headers && Object.keys(c.endpoint.headers).length ? [["Ek header'lar", Object.keys(c.endpoint.headers).sort().join(", ")]] : []),
     ["Veri seti", ds.type + (ds.type === "synthetic"
       ? ` · giriş ${ds.input_tokens}±${G(ds.input_std || 0)} / çıkış ${ds.output_tokens}±${G(ds.output_std || 0)} token` + (ds.shared_prefix_tokens ? ` · ortak önek ${ds.shared_prefix_tokens}` : "")
       : ` · max çıkış ${ds.output_tokens}`)],

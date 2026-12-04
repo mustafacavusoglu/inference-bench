@@ -19,7 +19,7 @@ One benchmark writes two files:
 3. Write all output files to a writable directory. In an OpenShift pod, use `/tmp`.
 4. Run one benchmark at a time. Two parallel benchmarks change the results of each other.
 5. Report only numbers that you read from the run file or from the command output.
-6. Do not write an API key into a file. Put the API key in the `IBENCH_API_KEY` environment variable.
+6. Do not write an API key into a file. Put the API key in the `IBENCH_API_KEY` environment variable. For a secret in a custom header, write `${VAR}` in the config and set `VAR` in the environment.
 7. Do not use `ibench mock` results as real measurements. The mock is a fake server for tests.
 
 ## Values that you need from the user
@@ -31,6 +31,7 @@ One benchmark writes two files:
 | SLO for time to first token | `slo.ttft_ms` | Default 2000 ms. Tell the user that you used the default. |
 | SLO for time per output token | `slo.tpot_ms` | Default 100 ms. Tell the user that you used the default. |
 | API key | `IBENCH_API_KEY` environment variable | Use no key. |
+| Extra HTTP headers (gateway key, tenant id, Host) | `endpoint.headers` | Send no extra headers. |
 | Prompt size | `dataset.input_tokens`, `dataset.output_tokens` | Default 512 input tokens and 256 output tokens. |
 
 ## Procedure: measure an endpoint
@@ -45,7 +46,7 @@ cd inference-bench
 ./bin/ibench version
 ```
 
-The last command prints the version, for example `0.2.0`.
+The last command prints the version, for example `0.3.0`.
 `bin/ibench` is a shell script. It reads `uname -m` and starts `bin/ibench-linux-amd64` or `bin/ibench-linux-arm64`.
 Both binaries are static Linux binaries. They need no Go, no Python and no packages.
 
@@ -162,6 +163,15 @@ Set `endpoint.type` to one of these values.
 Defaults: `port` 8080, `scheme` `http`, `verify_tls` `true`.
 If you are not sure, use `url`.
 
+Every endpoint type accepts `headers`: extra HTTP headers for each request to the endpoint.
+`${VAR}` in a value is read from the environment by `ibench run`. If `VAR` is not set, the exit code is `2`.
+A header in `headers` replaces the `Authorization` header from the API key. `Host` sets the request host.
+The run file keeps only the header names. The values become `***`.
+
+```json
+{ "type": "url", "url": "https://gateway.example.com", "headers": { "X-Api-Key": "${GATEWAY_KEY}", "X-Tenant-Id": "team-a" } }
+```
+
 Examples:
 
 ```json
@@ -193,6 +203,7 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `slo.ttft_ms` | 2000 | SLO for p95 time to first token |
 | `slo.tpot_ms` | 100 | SLO for p95 time per output token |
 | `endpoint.verify_tls` | `true` | Set `false` for a self-signed certificate |
+| `endpoint.headers` | none | Extra HTTP headers, `{"Name": "value"}`. `${VAR}` is read from the environment. |
 | `endpoint.metrics_url` | `<endpoint>/metrics` | vLLM metrics URL |
 | `prometheus.enabled` | `true` | GPU data from the cluster Prometheus (DCGM). If not available, the result is a warning. |
 | `local_gpu` | `true` | GPU data from `nvidia-smi` on the machine that runs `ibench`. If not available, the result is a warning. |
@@ -239,7 +250,8 @@ Most messages are Turkish. Find the message text in this table.
 | `bulunamadı` | The Route or the pod does not exist | Check `name` and `namespace` |
 | `/v1/models yanıtı okunamadı` | The address is not an OpenAI-compatible server | Check `endpoint.url`. Use the base URL of the model server. |
 | `model adı yok ve /v1/models boş döndü` | The server gave no model list | Set `model` |
-| `HTTP 401` or `HTTP 403` | The API key is missing or wrong | Set `IBENCH_API_KEY` |
+| `HTTP 401` or `HTTP 403` | The API key is missing or wrong | Set `IBENCH_API_KEY`, or the header that the gateway needs in `endpoint.headers` |
+| `endpoint.headers` | A header name or value is not valid, or a `${VAR}` is not set | Read the message. Set the environment variable, or fix the header. |
 | `HTTP 404` | The URL or the model name is wrong | Check `endpoint.url` and `model` |
 | `x509` or `certificate` | The TLS certificate is not trusted | Set `"verify_tls": false` in `endpoint` |
 | `erişilemiyor`, `connection refused` or `no such host` | `ibench` cannot connect to the endpoint. The address is wrong, or a NetworkPolicy blocks the pod. | Check the address from the pod with `curl <url>/v1/models` |
