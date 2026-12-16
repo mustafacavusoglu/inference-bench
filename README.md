@@ -27,6 +27,7 @@ Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölç
 - [Hızlı başlangıç (lokal)](#hızlı-başlangıç-lokal)
 - [Hazır binary (OpenShift pod, amd64 / arm64)](#hazır-binary-openshift-pod-amd64--arm64)
 - [CLI](#cli)
+- [Özel rapor](#özel-rapor)
 - [Sunucu parametre sweep'i](#sunucu-parametre-sweepi)
 - [Endpoint tipleri](#endpoint-tipleri)
 - [Yük ve prompt ayarları](#yük-ve-prompt-ayarları)
@@ -91,8 +92,34 @@ Dikkat edilecekler:
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Arayüzsüz çalıştırma (CI veya OpenShift Job). Seviye başına özet tablo basar. |
 | `ibench sweep -f sweep.json [-o outdir]` | Sunucuyu podman/docker ile her bayrak varyantı için başlat, her birini ölç, `comparison.html` + `summary.json` yaz. Bkz. [Sunucu parametre sweep'i](#sunucu-parametre-sweepi). |
 | `ibench report run1.json [run2.json ...] > report.html` | Tek rapor; birden fazla dosya verirsen karşılaştırma raporu. |
+| `ibench report -f report.json > report.html` | Özel rapor: hangi run dosyaları ve hangi metrikler. Bkz. [Özel rapor](#özel-rapor). |
+| `ibench report -metrics` | `report.json` içinde kullanılabilen metrik adlarını listeler. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Sahte vLLM sunucusu: streaming, batching yavaşlaması, KV cache, `/metrics`. GPU olmadan aracı denemek için. |
 | `ibench version` | Sürüm. |
+
+## Özel rapor
+
+Raporu özelleştirmek için run dosyalarını ve görmek istediğin metrikleri bir JSON dosyasına yaz (örnek: `report.example.json`):
+
+```json
+{
+  "title": "Llama 8B ↔ Qwen 7B (H100)",
+  "runs": [
+    { "file": "results/run-llama.json", "name": "Llama 8B" },
+    "results/run-qwen.json"
+  ],
+  "metrics": ["out_tok_per_s", "ttft.p95", "tpot.p95", "goodput_pct", "server.kv_cache_max_pct"]
+}
+```
+
+```bash
+./ibench report -f report.json > report.html
+./ibench report -metrics        # geçerli metrik adları
+```
+
+- `runs`: 1–8 run dosyası. Düz dosya adı ya da `{"file", "name"}`; `name` rapordaki etiketi değiştirir. Göreli yollar `report.json`'ın klasörüne göredir.
+- `metrics`: her metrik için yüke göre bir grafik (her model bir çizgi) ve seviye bazında tabloda bir sütun. TTFT/TPOT yüzdeliklerinde SLO çizgisi çizilir, p95 SLO'yu aşarsa tabloda kırmızı görünür. Boş bırakırsan standart rapor/karşılaştırma çıkar (yalnız başlık ve etiketler değişir).
+- Bilinmeyen alan, bilinmeyen ya da tekrarlanan metrik hata verir (çıkış kodu 2).
 
 ## Sunucu parametre sweep'i
 
@@ -512,6 +539,6 @@ Hepsi `ibench mock` demo verisidir.
 - `openshift/`: OpenShift manifest'leri
 - `Dockerfile`: çok aşamalı imaj
 - `bin/`: hazır Linux binary'leri (amd64, arm64) ve mimari seçen `ibench` sarmalayıcısı
-- `AGENTS.md`: yapay zekâ ajanları için kullanım ve geliştirme talimatları; `config.example.json`: kopyalanacak örnek config
+- `AGENTS.md`: yapay zekâ ajanları için kullanım ve geliştirme talimatları; `config.example.json`: kopyalanacak örnek config; `report.example.json`: örnek özel rapor dosyası
 - `Makefile`: `make dist` ile `bin/` altını yeniden üretir
 - `tools/prepare_sharegpt.py`: ShareGPT alt kümesini hazırlayan yardımcı betik

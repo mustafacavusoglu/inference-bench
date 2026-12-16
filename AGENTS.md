@@ -239,6 +239,22 @@ To compare an amd64 node with an arm64 node, change only one thing between the t
 Keep the config the same. Give each run a different `name`, for example `amd64` and `arm64`.
 The CPU of the machine that runs `ibench` also has an effect on the result.
 
+## Custom report
+
+Use a custom report when the user names the runs and the metrics that they want to see.
+Copy `report.example.json` and change these fields:
+
+- `title`: the report title. Optional.
+- `runs`: 1 to 8 run files. Each item is a file name, or `{"file": "...", "name": "..."}`. `name` is the label in the report. A relative path is relative to the directory of the report file.
+- `metrics`: metric names. Get the valid names with `./bin/ibench report -metrics`. Do not invent a name.
+
+```bash
+./bin/ibench report -f /tmp/report.json > /tmp/report.html
+echo "exit code: $?"
+```
+
+Exit code `2` means that the report file is not valid. Stderr gives the reason, for example `bilinmeyen metrik` (unknown metric).
+
 ## Errors
 
 Most messages are Turkish. Find the message text in this table.
@@ -281,6 +297,8 @@ Stop the mock server after the test.
 |---|---|
 | `./bin/ibench serve -addr :8080 -data /tmp/ibench-data` | Web interface with a form, live progress, run history and reports |
 | `./bin/ibench report run.json > report.html` | Makes the report again from a run file |
+| `./bin/ibench report -f report.json > report.html` | Makes a custom report. See [Custom report](#custom-report). |
+| `./bin/ibench report -metrics` | Lists the metric names for `report.json` |
 | `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. |
 
 ## If you change the code

@@ -48,6 +48,8 @@ const usage = `ibench — Inference Bench
   ibench sweep  -f sweep.json [-o outdir]                 start the server in podman/docker once per flag variant,
                                                           benchmark each, write comparison.html + summary.json
   ibench report run.json [run2.json ...] > report.html    one run, or a comparison
+  ibench report -f report.json > report.html              custom report: chosen run files and metrics
+  ibench report -metrics                                  list the metric names for report.json
   ibench mock   [-addr :8000] [-model mock-model] [-speed 1]   fake vLLM server for demos/tests
   ibench version
 
@@ -85,19 +87,10 @@ func main() {
 		fs.Parse(os.Args[2:])
 		os.Exit(sweepCLI(*cfgPath, *out))
 	case "report":
+		spec := fs.String("f", "", "report file: title, run files, metrics (see README)")
+		list := fs.Bool("metrics", false, "list the metric names for a report file")
 		fs.Parse(os.Args[2:])
-		if fs.NArg() == 0 {
-			log.Fatal("en az bir run JSON dosyası verin")
-		}
-		var runs [][]byte
-		for _, f := range fs.Args() {
-			b, err := os.ReadFile(f)
-			if err != nil {
-				log.Fatal(err)
-			}
-			runs = append(runs, b)
-		}
-		os.Stdout.Write(renderReport(runs))
+		os.Exit(reportCLI(*spec, *list, fs.Args()))
 	case "mock":
 		addr := fs.String("addr", ":8000", "listen address")
 		model := fs.String("model", "mock-model", "model id")
@@ -147,6 +140,39 @@ func sweepCLI(cfgPath, out string) int {
 		}
 	}
 	return 1
+}
+
+func reportCLI(spec string, list bool, files []string) int {
+	if list {
+		fmt.Print(metricList())
+		return 0
+	}
+	var runs [][]byte
+	var view []byte
+	var err error
+	switch {
+	case spec != "" && len(files) > 0:
+		err = fmt.Errorf("-f ile birlikte run dosyası verilmez; dosyaları report.json içindeki runs'a yazın")
+	case spec != "":
+		runs, view, err = loadReportSpec(spec)
+	case len(files) == 0:
+		err = fmt.Errorf("en az bir run JSON dosyası verin (veya -f report.json)")
+	}
+	for _, f := range files {
+		if err != nil {
+			break
+		}
+		var b []byte
+		if b, err = loadRunFile(f); err == nil {
+			runs = append(runs, b)
+		}
+	}
+	if err != nil {
+		log.Print(err)
+		return 2
+	}
+	os.Stdout.Write(renderReportView(runs, view))
+	return 0
 }
 
 func runCLI(cfgPath, out, html string) int {

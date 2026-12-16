@@ -41,6 +41,7 @@ footer{margin-top:40px;color:var(--muted);font-size:12px}
 <footer id="foot"></footer>
 </main>
 <script id="runs" type="application/json">/*RUNS*/</script>
+<script id="view" type="application/json">/*VIEW*/</script>
 <script>
 "use strict";
 // validated categorical order (dataviz reference palette); entity keeps its slot
@@ -439,10 +440,41 @@ const GLOSSARY = `
 <dt>TTFO</dt><dd>Reasoning modellerde ilk çıktı (düşünme dışı) token'ına kadar geçen süre.</dd>
 </dl>`;
 
+// ---------------------------------------------------------------- custom report (ibench report -f report.json)
+
+// SLO limit for a TTFT/TPOT percentile, else null
+const limitOf = (key, slo) => /^ttft\.p\d+$/.test(key) ? slo.ttft_ms : /^tpot\.p\d+$/.test(key) ? slo.tpot_ms : null;
+const metricVal = (s, m) => num(g(s, ...m.key.split(".")));
+
+function metricCharts(runs, ms) {
+  const xl = levelsOf(runs), slo = runs[0].config.slo;
+  return ms.map(m => {
+    const tr = runs.map((r, i) => { const st = stages(r); return line(st.map(s => s.level), st.map(s => metricVal(s, m)), r.name, C[i % C.length]); });
+    const lim = limitOf(m.key, slo), ylog = m.unit === "ms", lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: m.unit}}, showlegend: runs.length > 1};
+    return chart(m.label, tr, lim ? sloH(lay, lim, `${G(lim)} ms`, ylog && logAxis) : lay, {xlog: xl, ylog});
+  });
+}
+
+function metricTable(runs, ms) {
+  const rows = runs.flatMap((r, i) => (r.stages || []).map(s => `<tr><td><span class="dot" style="background:${C[i % C.length]}"></span>${esc(r.name)}</td><td>${esc(lvl(r, s.level))}</td>` +
+    ms.map(m => { const v = metricVal(s, m), lim = /\.p95$/.test(m.key) ? limitOf(m.key, r.config.slo) : null;
+      return `<td${lim != null && v > lim ? ' class="bad"' : ""}>${f(v, m.digits)}</td>`; }).join("") + "</tr>"));
+  return table(["Test", "Yük", ...ms.map(m => `${m.label} (${m.unit})`)], rows);
+}
+
+function customReport(runs, ms) {
+  const charts = metricCharts(runs, ms);
+  if (charts.length % 2) charts[charts.length - 1] = charts[charts.length - 1].replace('class="card"', 'class="card wide"');
+  return `<h2>Özet</h2>${compareTable(runs)}<h2>Seçilen metrikler</h2><div class="grid">${charts.join("")}</div>` +
+    `<h2>Seviye bazında</h2>${metricTable(runs, ms)}`;
+}
+
 // ---------------------------------------------------------------- page
 
 function render(runs) {
   if (!runs.length) return ["Inference Bench", "Test seçilmedi", ""];
+  if (VIEW && VIEW.metrics.length)
+    return [VIEW.title || (runs.length > 1 ? "Model karşılaştırma" : runs[0].name), runs.map(r => esc(r.name)).join(", "), customReport(runs, VIEW.metrics)];
   if (runs.length > 1) {
     const body = `<h2>Özet</h2>${compareTable(runs)}<h2>Ne anlama geliyor?</h2>` +
       runs.map(r => `<div class="insights"><ul><li>${insights(r)[0]}</li></ul></div>`).join("") +
@@ -464,13 +496,17 @@ function render(runs) {
 // ---------------------------------------------------------------- theme
 
 const RUNS = [JSON.parse(document.getElementById("runs").textContent)].flat();
+const VIEW = JSON.parse(document.getElementById("view").textContent);   // null, or {title, names, metrics} from report.json
+if (VIEW) VIEW.names.forEach((n, i) => { if (n) RUNS[i].name = n; });
+RUNS.forEach(r => { r.name = String(r.name ?? "").replace(/<[^>]*>/g, ""); });   // Plotly renders tags (links, styles) in legend names
 const $ = id => document.getElementById(id);
 
 function draw() {                        // (re)build everything: colours depend on the theme, axes on the log switch
   document.querySelectorAll(".js-plotly-plot").forEach(d => Plotly.purge(d));
   queue = [];
   try {
-    const [title, sub, body] = render(RUNS);
+    let [title, sub, body] = render(RUNS);
+    if (VIEW && VIEW.title) title = VIEW.title;
     document.title = title;
     $("ttl").textContent = title;
     $("sub").innerHTML = sub;

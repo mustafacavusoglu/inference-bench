@@ -27,6 +27,7 @@ Only one benchmark runs at a time. Parallel runs would distort each other's meas
 - [Quick start (local)](#quick-start-local)
 - [Prebuilt binaries (OpenShift pod, amd64 / arm64)](#prebuilt-binaries-openshift-pod-amd64--arm64)
 - [CLI](#cli)
+- [Custom report](#custom-report)
 - [Server parameter sweep](#server-parameter-sweep)
 - [Endpoint types](#endpoint-types)
 - [Load and prompt settings](#load-and-prompt-settings)
@@ -91,8 +92,34 @@ Notes:
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Headless run (CI or an OpenShift Job). Prints a per-level summary table. |
 | `ibench sweep -f sweep.json [-o outdir]` | Start the server in podman/docker once per flag variant, benchmark each, write `comparison.html` + `summary.json`. See [Server parameter sweep](#server-parameter-sweep). |
 | `ibench report run1.json [run2.json ...] > report.html` | One report, or a comparison report when you pass several files. |
+| `ibench report -f report.json > report.html` | Custom report: which run files and which metrics. See [Custom report](#custom-report). |
+| `ibench report -metrics` | Lists the metric names you can use in `report.json`. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Fake vLLM server: streaming, batching slowdown, KV cache, `/metrics`. For trying the tool without a GPU. |
 | `ibench version` | Version. |
+
+## Custom report
+
+To customise the report, write the run files and the metrics you want to see into a JSON file (example: `report.example.json`):
+
+```json
+{
+  "title": "Llama 8B vs Qwen 7B (H100)",
+  "runs": [
+    { "file": "results/run-llama.json", "name": "Llama 8B" },
+    "results/run-qwen.json"
+  ],
+  "metrics": ["out_tok_per_s", "ttft.p95", "tpot.p95", "goodput_pct", "server.kv_cache_max_pct"]
+}
+```
+
+```bash
+./ibench report -f report.json > report.html
+./ibench report -metrics        # valid metric names
+```
+
+- `runs`: 1–8 run files. A plain file name or `{"file", "name"}`; `name` changes the label in the report. Relative paths are relative to the folder of `report.json`.
+- `metrics`: one chart over load per metric (one line per model) and one column in the per-level table. TTFT/TPOT percentiles get the SLO line; a p95 above the SLO is red in the table. Leave it empty to get the standard report or comparison (only the title and labels change).
+- An unknown field, or an unknown or repeated metric, is an error (exit code 2).
 
 ## Server parameter sweep
 
@@ -527,6 +554,6 @@ All are demo data from `ibench mock`.
 - `openshift/`: OpenShift manifests
 - `Dockerfile`: multi-stage image
 - `bin/`: prebuilt Linux binaries (amd64, arm64) and the `ibench` wrapper that picks the architecture
-- `AGENTS.md`: usage and development instructions for AI agents; `config.example.json`: the example config to copy
+- `AGENTS.md`: usage and development instructions for AI agents; `config.example.json`: the example config to copy; `report.example.json`: an example custom report file
 - `Makefile`: `make dist` rebuilds `bin/`
 - `tools/prepare_sharegpt.py`: helper script that prepares the ShareGPT subset
