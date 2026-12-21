@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +35,7 @@ type server struct {
 	mu   sync.Mutex
 	live []*Runner          // runners of the latest start: one run, or every target of a group
 	stop context.CancelFunc // stops them all; nil when nothing runs
+	lc   listCache          // run list items by file (server_ui.go)
 }
 
 func (s *server) runsDir() string     { return filepath.Join(s.dir, "runs") }
@@ -198,8 +198,15 @@ func (s *server) routes() http.Handler {
 		reply(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("GET /api/runs/{id}/report", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("download") != "" && safeID.MatchString(r.PathValue("id")) {
+			w.Header().Set("Content-Disposition", `attachment; filename="`+r.PathValue("id")+`-rapor.html"`)
+		}
 		s.report(w, []string{r.PathValue("id")})
 	})
+	mux.HandleFunc("GET /api/runs/{id}/download", s.download)
+	mux.HandleFunc("POST /api/runs/import", s.importRun)
+	mux.HandleFunc("GET /api/metrics", s.metrics)
+	mux.HandleFunc("POST /api/report", s.customReport)
 	mux.HandleFunc("GET /api/compare", func(w http.ResponseWriter, r *http.Request) {
 		ids := slices.DeleteFunc(strings.Split(r.URL.Query().Get("ids"), ","), func(id string) bool { return id == "" })
 		if len(ids) == 0 {
@@ -331,52 +338,6 @@ func newRunID() string {
 	b := make([]byte, 2)
 	rand.Read(b)
 	return time.Now().Format("20060102-150405-") + hex.EncodeToString(b)
-}
-
-func (s *server) list(w http.ResponseWriter, _ *http.Request) {
-	type item struct {
-		ID          string            `json:"id"`
-		Name        string            `json:"name"`
-		Status      string            `json:"status"`
-		Created     string            `json:"created"`
-		Owner       string            `json:"owner,omitempty"`
-		Group       *RunGroup         `json:"group,omitempty"`
-		Model       string            `json:"model"`
-		StagesDone  int               `json:"stages_done"`
-		StagesTotal int               `json:"stages_total"`
-		PeakOut     *float64          `json:"peak_out_tok_per_s"`
-		BestTTFT    *float64          `json:"best_ttft_p50_ms"`
-		Labels      map[string]string `json:"labels,omitempty"`
-	}
-	files, _ := filepath.Glob(filepath.Join(s.runsDir(), "*.json"))
-	sort.Sort(sort.Reverse(sort.StringSlice(files)))
-	out := []item{}
-	for _, f := range files {
-		run, err := s.load(strings.TrimSuffix(filepath.Base(f), ".json"))
-		if err != nil {
-			continue
-		}
-		var r Run
-		json.Unmarshal(run.JSON(), &r) // consistent snapshot of a possibly-running run
-		it := item{ID: strings.TrimSuffix(filepath.Base(f), ".json"), Name: r.Name, Status: r.Status, Created: r.Created, Owner: r.Owner, Group: r.Group, Model: r.Config.Model,
-			StagesDone: len(r.Stages), StagesTotal: len(r.Config.Load.Levels), Labels: r.Config.Labels}
-		if r.Resolved != nil {
-			it.Model = r.Resolved.Model
-		}
-		for _, st := range r.Stages {
-			if st.TTFT == nil {
-				continue
-			}
-			if it.PeakOut == nil || st.OutTokPerS > *it.PeakOut {
-				it.PeakOut = ptr(st.OutTokPerS)
-			}
-			if it.BestTTFT == nil || st.TTFT.P50 < *it.BestTTFT {
-				it.BestTTFT = ptr(st.TTFT.P50)
-			}
-		}
-		out = append(out, it)
-	}
-	reply(w, out)
 }
 
 func (s *server) report(w http.ResponseWriter, ids []string) {

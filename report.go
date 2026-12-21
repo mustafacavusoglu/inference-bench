@@ -123,21 +123,31 @@ func loadRunFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	r, err := parseRunBytes(b, path)
+	if err != nil {
+		return nil, err
+	}
+	return r.JSON(), nil
+}
+
+// parseRunBytes is the typed decoding behind loadRunFile; label prefixes the error messages.
+func parseRunBytes(b []byte, label string) (*Run, error) {
 	var probe struct {
 		Config json.RawMessage `json:"config"`
 		Stages json.RawMessage `json:"stages"`
 	}
 	r := &Run{}
-	if err = json.Unmarshal(b, &probe); err == nil {
+	err := json.Unmarshal(b, &probe)
+	if err == nil {
 		err = json.Unmarshal(b, r)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: run JSON değil: %w", path, err)
+		return nil, fmt.Errorf("%s: run JSON değil: %w", label, err)
 	}
 	if len(probe.Config) == 0 || string(probe.Config) == "null" || len(probe.Stages) == 0 || string(probe.Stages) == "null" {
-		return nil, fmt.Errorf("%s: run dosyası değil (config/stages yok)", path)
+		return nil, fmt.Errorf("%s: run dosyası değil (config/stages yok)", label)
 	}
-	return r.JSON(), nil
+	return r, nil
 }
 
 // loadReportSpec reads a report file and returns the run files and the view for renderReportView.
@@ -156,8 +166,19 @@ func loadReportSpec(path string) (runs [][]byte, view []byte, err error) {
 	if d.More() {
 		return nil, nil, fmt.Errorf("%s: JSON nesnesinden sonra fazladan veri var", path)
 	}
+	return buildReportView(sp, path, func(f string) ([]byte, error) {
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(filepath.Dir(path), f)
+		}
+		return loadRunFile(f)
+	})
+}
+
+// buildReportView validates a report spec and returns its runs and view. load turns specRun.File into run JSON
+// (a path for report.json, a run id for the server); label prefixes the error messages.
+func buildReportView(sp reportSpec, label string, load func(file string) ([]byte, error)) (runs [][]byte, view []byte, err error) {
 	if len(sp.Runs) == 0 || len(sp.Runs) > maxReportRuns {
-		return nil, nil, fmt.Errorf("%s: runs 1–%d dosya olmalı (%d verildi)", path, maxReportRuns, len(sp.Runs))
+		return nil, nil, fmt.Errorf("%s: runs 1–%d dosya olmalı (%d verildi)", label, maxReportRuns, len(sp.Runs))
 	}
 	v := struct {
 		Title   string      `json:"title"`
@@ -166,13 +187,9 @@ func loadReportSpec(path string) (runs [][]byte, view []byte, err error) {
 	}{Title: sp.Title, Metrics: []metricDef{}}
 	for _, r := range sp.Runs {
 		if r.File == "" {
-			return nil, nil, fmt.Errorf("%s: runs içinde dosya adı boş", path)
+			return nil, nil, fmt.Errorf("%s: runs içinde dosya adı boş", label)
 		}
-		p := r.File
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(filepath.Dir(path), p)
-		}
-		run, err := loadRunFile(p)
+		run, err := load(r.File)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -183,10 +200,10 @@ func loadReportSpec(path string) (runs [][]byte, view []byte, err error) {
 	for _, k := range sp.Metrics {
 		m, ok := reportMetrics[k]
 		if !ok {
-			return nil, nil, fmt.Errorf("%s: bilinmeyen metrik %q (geçerli metrikler: ibench report -metrics)", path, k)
+			return nil, nil, fmt.Errorf("%s: bilinmeyen metrik %q (geçerli metrikler: ibench report -metrics)", label, k)
 		}
 		if seen[k] {
-			return nil, nil, fmt.Errorf("%s: metrik iki kez yazılmış: %q", path, k)
+			return nil, nil, fmt.Errorf("%s: metrik iki kez yazılmış: %q", label, k)
 		}
 		seen[k] = true
 		v.Metrics = append(v.Metrics, m)

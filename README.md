@@ -154,7 +154,26 @@ Bir config dosyası birden fazla hedef (model / endpoint) ölçebilir. Ortak aya
 - `-o` bir klasördür (varsayılan `multi-<id>/`). İçine her hedef için `<hedef-adı>.json` (normal run dosyası; `group` alanında grup kimliği, kip ve hedef adları), `summary.json` (hedef başına durum, SLO içi kapasite, o seviyedeki tok/s, tepe tok/s, hata sayısı) ve `comparison.html` (karşılaştırma raporu) yazılır. `-html` bu kipte kullanılmaz.
 - Eşzamanlı grubun raporu başlıkta "aynı anda koşuldu" der ve her yük seviyesinde hedeflerin toplam çıkış tok/s tablosunu gösterir (seviyeler eşleşiyorsa).
 - Çıkış kodu: `0` yalnız tüm hedefler `done` ise, `1` en az bir hedef başarısız/durduruldu, `2` config geçersiz. Ctrl+C tüm hedefleri durdurur; başlamamış hedefler `stopped` olarak kaydedilir.
-- `ibench serve`: `POST /api/runs` aynı config'i kabul eder. Her hedef ayrı bir kayıtlı run olur (kimlik `<grup>-1`, `<grup>-2`, ...), sıradakiler geçmişte "sırada" görünür. Grup bitene kadar yeni test başlatılamaz; gruptaki herhangi bir testi durdurmak tüm grubu durdurur. `IBENCH_NAMESPACES` her hedef için kontrol edilir. Geçmişte grup adı ve "Grubu karşılaştır" bağlantısı görünür. Arayüzdeki form tek hedeflidir; grup API ile başlatılır.
+- `ibench serve`: `POST /api/runs` aynı config'i kabul eder. Her hedef ayrı bir kayıtlı run olur (kimlik `<grup>-1`, `<grup>-2`, ...), sıradakiler geçmişte "sırada" görünür. Grup bitene kadar yeni test başlatılamaz; gruptaki herhangi bir testi durdurmak tüm grubu durdurur. `IBENCH_NAMESPACES` her hedef için kontrol edilir. Geçmişte grup adı ve "Grubu karşılaştır" bağlantısı görünür. Arayüzdeki form da grup başlatır (bir sonraki bölüm).
+
+## Web arayüzü: grup, geçmiş, özel rapor, içe aktarma
+
+- **Grup başlatma.** Formda "Hedef ekle" ile hedef satırları eklenir (ad, tür, URL veya kaynak adı/namespace/port, API anahtarı, header'lar, model; en fazla 8 hedef). Formdaki endpoint 1. hedef olur ("Hedef 1 adı" alanı çıkar). Veri seti, yük, SLO ve etiketler ortaktır; "Test adı" grup adı olur. "Aynı anda" işaretliyse hedefler birlikte koşar. Form `targets`/`parallel` içeren config'i `POST /api/runs`'a yollar; API anahtarı ortak (üst) seviyeye yazılmaz, her hedefin kendi `endpoint`'indedir. "Aktif test" paneli grubu izler: hedef düğmeleri durumlarıyla görünür, çalışan hedef bitince panel sıradaki hedefe kendiliğinden geçer (bir hedefe veya geçmişteki bir teste tıklayınca takip durur). "Grubu durdur" tüm grubu durdurur.
+- **Geçmiş satırı işlemleri.** "Aynı ayarla tekrar çalıştır": kayıtlı config'i yeniden yollar. API anahtarı ve header değerleri kaydedilmediği için küçük bir pencere bunları sorar (header adları hazır gelir, değeri yazın ya da satırı silin). "Forma kopyala": formu run'ın config'iyle doldurur (anahtar ve header değerleri boş kalır). "Rapor indir" (HTML) ve "JSON indir" (run dosyası) bağlantıları dosya olarak iner.
+- **Arama ve sayfalama.** Arama kutusu ad, model, etiket (`anahtar=değer`), sahip, id ve grup adında arar. Liste sayfa başına 50 satırdır. Sunucu liste öğelerini dosya adı + değişiklik zamanı + boyuta göre bellekte tutar; 10 sn'lik yenilemede bütün run dosyaları yeniden okunmaz. Çalışan run bellekten okunur.
+- **Özel rapor.** Geçmişte 1–8 test seçip "Özel rapor…" düğmesine basın: başlık, her test için rapordaki etiket ve metrik kataloğundan metrikler seçilir (hiç metrik seçilmezse varsayılan rapor). Rapor yeni sekmede açılır. `ibench report -f report.json` ile aynı doğrulama çalışır.
+- **Run içe aktarma.** "Run içe aktar" CLI veya Job çıktısı bir run JSON'unu yükler (en fazla 50 MB). Dosya `Run` tipiyle okunur: `config` ve `stages` olmalı, sayısal alanda metin olamaz, `status` `done`/`failed`/`stopped`/`running`/`queued` olmalı. Dosya yeni bir id alır, sahibi yükleyen olur, `api_key` ve header değerleri silinir, grup bağlantısı kaldırılır. `running`/`queued` olan dosya `stopped` kaydedilir (uyarıyla).
+
+Yeni API yolları (hepsi `IBENCH_TOKEN` ve aynı-site korumasının arkasındadır):
+
+| Yol | Ne yapar |
+|---|---|
+| `GET /api/runs?q=&group=&limit=&offset=` | Liste. Her zaman JSON dizi; `X-Total-Count` sayfalamadan önceki eşleşme sayısıdır. `limit` yoksa hepsi gelir. |
+| `GET /api/metrics` | Özel raporun metrik kataloğu (`ibench report -metrics` ile aynı adlar: `key`, `label`, `unit`, `digits`). |
+| `POST /api/report` | `report.json` biçimi, dosya adı yerine run id'si: `{"title": "...", "runs": ["id", {"id": "...", "name": "etiket"}], "metrics": ["ttft.p95"]}`. Cevap rapor HTML'idir. Bilinmeyen/tekrarlı metrik, 0 veya 8'den çok run: 400. Bilinmeyen run: 404. |
+| `POST /api/runs/import` | Run JSON yükler (multipart `file` ya da ham gövde). Cevap `{"id": "..."}`. Geçersiz dosya: 400. |
+| `GET /api/runs/{id}/download` | Run JSON'u dosya olarak (`Content-Disposition: attachment`). |
+| `GET /api/runs/{id}/report?download=1` | Raporu HTML dosyası olarak indirir. |
 
 ## Sunucu parametre sweep'i
 
@@ -596,6 +615,7 @@ Hepsi `ibench mock` demo verisidir.
 - `main.go`: CLI
 - `engine.go`: yük üretimi ve ölçüm
 - `server.go`: HTTP API
+- `server_ui.go`: arayüzün geçmiş listesi (arama, sayfalama, önbellek), indirme, içe aktarma ve özel rapor uçları
 - `report.go`: HTML rapor
 - `mock.go`: sahte vLLM sunucusu
 - `multi.go`: çok hedefli ölçüm (`targets`), `multi.example.json`: örnek config
