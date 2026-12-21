@@ -76,6 +76,12 @@ type LoadCfg struct {
 	Burstiness       float64   `json:"burstiness"`
 	Warmup           int       `json:"warmup"`
 	TimeoutS         float64   `json:"timeout_s"`
+
+	// Search replaces levels: find the highest level that meets the SLO (search.go).
+	Search *SearchCfg `json:"search,omitempty"`
+	// MinDurationS keeps a stage sending until it has also run this long, so Prometheus/DCGM (scraped
+	// every 15–30 s) has samples in every stage. 0 = the stage ends after requests_per_stage.
+	MinDurationS float64 `json:"min_duration_s,omitempty"`
 }
 
 type SLO struct {
@@ -117,7 +123,7 @@ func parseConfig(b []byte) (Config, error) {
 	c := Config{
 		Endpoint:   Endpoint{Port: 8080, Scheme: "http", VerifyTLS: true},
 		Dataset:    DatasetCfg{Type: "synthetic", InputTokens: 512, OutputTokens: 256},
-		Load:       LoadCfg{Mode: "concurrency", Levels: []float64{1, 2, 4, 8, 16, 32, 64}, RequestsPerStage: 100, MaxConcurrency: 256, Burstiness: 1, Warmup: 4, TimeoutS: 300},
+		Load:       LoadCfg{Mode: "concurrency", RequestsPerStage: 100, MaxConcurrency: 256, Burstiness: 1, Warmup: 4, TimeoutS: 300},
 		IgnoreEOS:  true,
 		SLO:        SLO{TTFTms: 2000, TPOTms: 100},
 		Prometheus: PromCfg{Enabled: true},
@@ -125,6 +131,20 @@ func parseConfig(b []byte) (Config, error) {
 	}
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, fmt.Errorf("config JSON: %w", err)
+	}
+	if c.Load.Levels == nil && c.Load.Search == nil {
+		c.Load.Levels = []float64{1, 2, 4, 8, 16, 32, 64}
+	}
+	if sc := c.Load.Search; sc != nil {
+		if sc.Min == 0 {
+			sc.Min = 1
+		}
+		if sc.Max == 0 {
+			sc.Max = math.Max(256, sc.Min)
+		}
+		if sc.MaxSteps == 0 {
+			sc.MaxSteps = 8
+		}
 	}
 	return c, c.validate()
 }
@@ -158,8 +178,16 @@ func (c Config) validate() error {
 		return errors.New("sapma/önek negatif olamaz")
 	case !in(l.Mode, "concurrency", "rate"):
 		return errors.New("load.mode: concurrency | rate")
-	case len(l.Levels) < 1 || len(l.Levels) > 50:
+	case l.Levels != nil && l.Search != nil:
+		return errors.New("load.levels ve load.search birlikte kullanılamaz; birini seçin")
+	case l.Search == nil && (len(l.Levels) < 1 || len(l.Levels) > 50):
 		return errors.New("1-50 arası seviye girin")
+	case l.Search != nil && (l.Search.Min <= 0 || l.Search.Max < l.Search.Min || l.Search.Max > 4096):
+		return errors.New("load.search: 0 < min ≤ max ≤ 4096 olmalı")
+	case l.Search != nil && (l.Search.MaxSteps < 1 || l.Search.MaxSteps > 50):
+		return errors.New("load.search.max_steps 1-50 olmalı")
+	case l.MinDurationS < 0 || l.MinDurationS > 3600:
+		return errors.New("min_duration_s 0-3600 olmalı")
 	case l.RequestsPerStage < 1 || l.RequestsPerStage > 100_000:
 		return errors.New("requests_per_stage 1-100000 olmalı")
 	case l.MaxConcurrency < 1 || l.MaxConcurrency > 4096:
@@ -331,6 +359,9 @@ type Run struct {
 	Stages      []Stage      `json:"stages"`
 	Timeseries  []TSPoint    `json:"timeseries"`
 	GPUSeries   []GPUPoint   `json:"gpu_series"`
+
+	// Search is the result of load.search (search.go); Stages are then in run order, not sorted by level.
+	Search *SearchResult `json:"search,omitempty"`
 }
 
 // JSON snapshots the run under its lock (the runner mutates it concurrently).
@@ -964,15 +995,24 @@ func minT(a, b time.Time) time.Time {
 	return b
 }
 
-// recommend returns the highest load level whose p95 TTFT/TPOT meet the SLO with <1% errors.
+// meetsSLO: p95 TTFT and p95 TPOT within the SLO and at most 1% errors. recommend and load.search use it.
+func meetsSLO(s *Stage, slo SLO) bool {
+	return s.TTFT != nil && float64(s.Errors) <= 0.01*float64(s.Requests) &&
+		s.TTFT.P95 <= slo.TTFTms && (s.TPOT == nil || s.TPOT.P95 <= slo.TPOTms)
+}
+
+// recommend returns the highest load level whose every stage meets the SLO (a level measured twice, as by
+// load.search confirm, must pass both times). Stages may be in any order; of one level the last stage wins.
 func recommend(r *Run) *Stage {
+	fail := map[float64]bool{}
+	for i := range r.Stages {
+		if !meetsSLO(&r.Stages[i], r.Config.SLO) {
+			fail[r.Stages[i].Level] = true
+		}
+	}
 	var best *Stage
 	for i := range r.Stages {
-		s := &r.Stages[i]
-		if s.TTFT == nil || float64(s.Errors) > 0.01*float64(s.Requests) {
-			continue
-		}
-		if s.TTFT.P95 <= r.Config.SLO.TTFTms && (s.TPOT == nil || s.TPOT.P95 <= r.Config.SLO.TPOTms) {
+		if s := &r.Stages[i]; !fail[s.Level] && (best == nil || s.Level >= best.Level) {
 			best = s
 		}
 	}
@@ -1624,6 +1664,26 @@ func gammaSample(r *rand.Rand, k, theta float64) float64 { // Marsaglia–Tsang
 }
 
 func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Result {
+	// have says whether reqs[i] exists; past the end it adds requests while the stage is shorter than
+	// min_duration_s (now = the time the request would be sent). Only this goroutine touches reqs and rn.rnd.
+	deadline := time.Now().Add(time.Duration(rn.cfg.Load.MinDurationS * float64(time.Second)))
+	var spare []Req
+	have := func(i int, now time.Time) bool {
+		if i < len(reqs) {
+			return true
+		}
+		if ctx.Err() != nil || !now.Before(deadline) {
+			return false
+		}
+		if len(spare) == 0 {
+			if spare, _ = rn.buildPool(64); len(spare) == 0 { // a batch: custom datasets read their file per call
+				return false
+			}
+		}
+		reqs, spare = append(reqs, spare[0]), spare[1:]
+		rn.run.update(func() { rn.run.Progress.Of++ })
+		return true
+	}
 	var mu sync.Mutex
 	results := make([]Result, 0, len(reqs))
 	done := func(r Result) {
@@ -1657,9 +1717,9 @@ func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Res
 			}(rn.estE2E * time.Duration(i) / time.Duration(nw))
 		}
 	feed:
-		for _, rq := range reqs {
+		for i := 0; have(i, time.Now()); i++ {
 			select {
-			case jobs <- rq:
+			case jobs <- reqs[i]:
 			case <-ctx.Done():
 				break feed
 			}
@@ -1670,7 +1730,8 @@ func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Res
 		sem := make(chan struct{}, rn.cfg.Load.MaxConcurrency)
 		b := rn.cfg.Load.Burstiness
 		next := time.Now()
-		for _, rq := range reqs {
+		for i := 0; have(i, next); i++ {
+			rq := reqs[i]
 			select {
 			case <-time.After(time.Until(next)):
 			case <-ctx.Done():
@@ -1709,9 +1770,18 @@ func (rn *Runner) execute(ctx context.Context) error {
 	if rn.root, rn.metricsURL, err = resolve(ctx, cfg.Endpoint); err != nil {
 		return err
 	}
-	top := load.MaxConcurrency
+	top, total := load.MaxConcurrency, len(load.Levels)
 	if load.Mode == "concurrency" {
 		top = int(maxOf(load.Levels))
+	}
+	if sc := load.Search; sc != nil {
+		total = sc.MaxSteps
+		if sc.Confirm {
+			total++
+		}
+		if load.Mode == "concurrency" {
+			top = int(math.Round(sc.Max))
+		}
 	}
 	rn.client = newClient(cfg.Endpoint, max(top, load.Warmup), 0)
 	rn.wire, rn.lag = &wireCounter{}, &lagMeter{}
@@ -1757,7 +1827,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 	go rn.telemetryLoop(tctx)
 
 	if load.Warmup > 0 {
-		rn.run.update(func() { rn.run.Progress = Progress{Phase: "ısınma", Total: len(load.Levels), Of: load.Warmup} })
+		rn.run.update(func() { rn.run.Progress = Progress{Phase: "ısınma", Total: total, Of: load.Warmup} })
 		pool, err := rn.buildPool(load.Warmup)
 		if err != nil {
 			return err
@@ -1770,7 +1840,8 @@ func (rn *Runner) execute(ctx context.Context) error {
 		wg.Wait()
 	}
 	var windows [][2]time.Time // each level's [start, end], for the delayed Prometheus query
-	for i, level := range load.Levels {
+	// runLevel measures one stage (mult × the usual request count) and appends it to the run.
+	runLevel := func(level float64, mult int) (Stage, error) {
 		n, first := load.RequestsPerStage, 0
 		if load.Mode == "concurrency" {
 			level = math.Max(1, math.Round(level))
@@ -1779,12 +1850,13 @@ func (rn *Runner) execute(ctx context.Context) error {
 			// ≈ (n/level + 1) request durations, so high levels stay short)
 			n, first = max(n, int(level)*4), int(level)
 		}
+		n *= mult
 		reqs, err := rn.buildPool(n + first)
 		if err != nil {
-			return err
+			return Stage{}, err
 		}
 		rn.run.update(func() {
-			rn.run.Progress = Progress{Phase: "ölçüm", Stage: i + 1, Total: len(load.Levels), Level: level, Of: n + first}
+			rn.run.Progress = Progress{Phase: "ölçüm", Stage: len(windows) + 1, Total: total, Level: level, Of: n + first}
 		})
 		warm := int(level) // ponytail: rate mode pre-opens ~2s of arrivals worth of connections; tune if bursts are larger
 		if load.Mode == "rate" {
@@ -1796,7 +1868,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 		results := rn.runStage(ctx, level, reqs)
 		w1 := time.Now()
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return Stage{}, ctx.Err()
 		}
 		m1 := rn.scrapeNow(ctx)
 		s := summarize(level, results, cfg.SLO)
@@ -1856,6 +1928,27 @@ func (rn *Runner) execute(ctx context.Context) error {
 		}
 		rn.run.update(func() { rn.run.Stages = append(rn.run.Stages, s) })
 		rn.save(rn.run)
+		return s, nil
+	}
+	if load.Search != nil {
+		sr, err := searchLevels(*load.Search, load.Mode == "concurrency", func(level float64, confirm bool) (bool, error) {
+			mult := 1
+			if confirm {
+				mult = 2
+			}
+			s, err := runLevel(level, mult)
+			return meetsSLO(&s, cfg.SLO), err
+		})
+		rn.run.update(func() { rn.run.Search = sr })
+		if err != nil {
+			return err
+		}
+	} else {
+		for _, level := range load.Levels {
+			if _, err := runLevel(level, 1); err != nil {
+				return err
+			}
+		}
 	}
 	if rn.prom != nil {
 		// A DCGM sample reaches Prometheus one exporter interval (default 30 s) plus one scrape interval

@@ -258,6 +258,8 @@ API gateway, tenant ayrımı, özel auth header'ı (`X-Api-Key`, `api-key` gibi)
 - Eşzamanlılık modunda her seviye için: işçiler aynı anda değil, bir istek süresine (önceki seviyenin E2E p50'si, ilk seviyede kalibrasyon tahmini) yayılarak başlar; her işçinin ilk isteği seviye ısınmasıdır ve istatistiklere girmez (`stages[].warmup_requests`). Ölçülen istek sayısı `max(requests_per_stage, 4 × seviye)`.
 - Her çalıştırma yeni bir rastgele tohumla (seed) başlar; değeri `resolved.seed`'e yazılır. Aynı istemleri tekrar göndermek için config'e `"seed": <değer>` yaz. Her isteğin kullanıcı mesajı rastgele birkaç kelimeyle (nonce) başlar, böylece vLLM prefix cache önceki çalıştırma veya seviyelerin istemlerini yeniden kullanamaz. `shared_prefix_tokens` öneki bilerek ortaktır ve nonce'tan önce gelir. ShareGPT ve özel veri setleri tekrarsız (karıştırılmış sırayla) kullanılır; satırlar bitince yeniden karıştırılır.
 - İstek başına timeout ayarlanabilir.
+- **Otomatik kapasite araması** (`load.search`, `levels` yerine; ikisi birlikte doğrulama hatası verir): `"search": {"min": 1, "max": 256, "max_steps": 8, "confirm": true}` SLO'yu karşılayan en yüksek seviyeyi bulur. `min`'den başlar, SLO bozulana ya da `max`'a varana kadar seviyeyi ikiye katlar; sonra son iyi ile ilk kötü seviye arasını ikiye böler (eşzamanlılık modunda tam sayı, hız modunda 2 anlamlı basamak), aralık %10'a inene ya da `max_steps` aşama koşana kadar. "SLO içinde" kuralı raporun SLO kapasitesiyle aynıdır: p95 TTFT ≤ `slo.ttft_ms`, p95 TPOT ≤ `slo.tpot_ms`, hata ≤ %1. `confirm: true` bulunan seviyeyi 2× istekle bir kez daha ölçer; geçemezse sonuç bir alttaki geçen seviyeye iner. Her deneme normal bir aşamadır (`stages[]` çalışma sırasını korur; grafikler seviyeye göre sıralar). Run dosyasına `search: {found_level, probes: [{level, pass, confirm}], confirmed}` yazılır; CLI ve rapor yorumları bunu gösterir. Çok hedefli config'de her hedef kendi başına arar; hedefteki `search` ortak `levels`'ı (ve tersi) geçersiz kılar. Örnek: `search.example.json`.
+- `load.min_duration_s` (varsayılan 0): aşama, `requests_per_stage` bittikten sonra da en az bu kadar saniye istek göndermeye devam eder. 15–30 sn'de bir toplanan Prometheus/DCGM ile her aşamada GPU örneği olsun diye ~60 verin.
 
 **Prompt kaynağı**
 
@@ -629,6 +631,7 @@ Hepsi `ibench mock` demo verisidir.
 - `capacity.go`: kapasite planı (replika, GPU, maliyet); `compare.go`: `ibench compare`, `-fail-under`, CSV dışa aktarma
 - `mock.go`: sahte vLLM sunucusu
 - `multi.go`: çok hedefli ölçüm (`targets`), `multi.example.json`: örnek config
+- `search.go`: otomatik kapasite araması (`load.search`), `search.example.json`: örnek config
 - `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config
 - `gpu_local.go`: yerel `nvidia-smi` GPU telemetrisi
 - `nethealth.go`: ağ ölçümü ve istemci sağlığı (CPU, bayt, zamanlayıcı gecikmesi)

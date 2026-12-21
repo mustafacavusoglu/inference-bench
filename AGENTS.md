@@ -123,6 +123,8 @@ A load level is in the SLO when these three conditions are true:
 - `tpot.p95` is not more than `slo.tpot_ms`.
 - `errors` is not more than 1% of `requests`.
 
+If a level has two rows (the confirm stage of `load.search`), both rows must be in the SLO.
+
 ### 6. Give the result to the user
 
 Tell the user these values. Read them from the table or from the run file:
@@ -176,6 +178,19 @@ Rules for the config:
 - Maximum 8 targets.
 - Target names must be different. A target without `name` gets the name `hedef-N`.
 - An object in a target is merged with the shared object field by field. Example: a target with `"slo": {"ttft_ms": 1500}` keeps `slo.tpot_ms` from the top level. A list, for example `load.levels`, is replaced.
+- A target with `load.search` replaces the shared `load.levels`, and a target with `load.levels` replaces the shared `load.search`. Each target searches independently.
+
+## Capacity search
+
+Use `load.search` when the user asks "how much load can this endpoint take in the SLO?" and gives no levels.
+
+1. Copy `search.example.json` to `/tmp/config.json`. Remove `load.levels` if you start from another config: `levels` and `search` together are an error.
+2. `ibench` measures `min`, then 2 × the level, until a level is not in the SLO or `max` is reached.
+3. Then it measures the middle between the highest level in the SLO and the lowest level out of the SLO (whole numbers in `concurrency` mode, 2 significant digits in `rate` mode). It stops when the gap is 10% or less, or after `max_steps` stages.
+4. With `"confirm": true`, it measures the found level once more with 2 × the requests. If that stage is not in the SLO, the result is the next lower level that was in the SLO, and `search.confirmed` is `false`.
+5. Read `search.found_level` in the run file. `ibench run` also prints the line `otomatik arama: SLO içindeki en yüksek seviye <X>, <N> denemede bulundu`.
+
+The rule "in the SLO" is the same rule as in [step 5](#5-read-the-result). Thus `found_level` is the same as the marked row of the table.
 
 ## Exit codes of `ibench run`
 
@@ -236,7 +251,9 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `dataset.output_tokens` | 256 | Output length. For `sharegpt` this is the maximum. |
 | `dataset.input_std`, `dataset.output_std` | 0 | Standard deviation of the lengths |
 | `load.mode` | `concurrency` | `concurrency` (constant number of open requests) or `rate` (requests per second) |
-| `load.levels` | `[1, 2, 4, 8, 16, 32, 64]` | Load levels, measured one after the other |
+| `load.levels` | `[1, 2, 4, 8, 16, 32, 64]` | Load levels, measured one after the other. Do not use together with `load.search`. |
+| `load.search` | none | Find the highest load level that meets the SLO, instead of `levels`. `{"min": 1, "max": 256, "max_steps": 8, "confirm": true}` (these are the defaults, except `confirm`, default `false`). Example: `search.example.json`. See [Capacity search](#capacity-search). |
+| `load.min_duration_s` | 0 | Each stage continues to send requests until it has run this number of seconds, also after `requests_per_stage`. Set 60 when GPU data comes from Prometheus/DCGM (scraped each 15–30 s). 0 = the stage stops after `requests_per_stage`. |
 | `load.requests_per_stage` | 100 | Requests for each load level. In `concurrency` mode the level uses at least 4 × level requests, plus 1 warmup request for each concurrent request. |
 | `load.warmup` | 4 | Requests before the measurement. These are not in the result. |
 | `load.timeout_s` | 300 | Time limit for one request |
@@ -272,7 +289,8 @@ The run file is JSON. These are the fields that you need:
 | `stages[].client` | `cpu_pct_max`, `rx_mbps_max`, `tx_mbps_max` (megabits per second), `lag_ms_p99`. `null` if the stage was shorter than one second. |
 | `stages[].network_ms` | Mean TTFT of the client minus mean TTFT of vLLM (`stages[].server.ttft_ms`), at least 0. This is the time outside vLLM: network, Route, gateway, proxy. `null` if the server TTFT is not known. |
 | `config.slo.ttft_ms`, `config.slo.tpot_ms` | The SLO values of this run |
-| `stages[]` | One object for each load level, in the sequence of the run |
+| `stages[]` | One object for each load level, in the sequence of the run. With `load.search` the levels are not in increasing order, and the confirm stage repeats a level. |
+| `search` | Only with `load.search`. `found_level`: the highest level that meets the SLO (`null` if `min` does not meet it). `probes[]`: `level`, `pass`, `confirm` for each stage, in the sequence of the run. `confirmed`: `true` if the confirm stage also met the SLO. |
 | `stages[].level` | Load level |
 | `stages[].requests`, `stages[].ok`, `stages[].errors` | Request counts. These do not include the warmup requests. |
 | `stages[].warmup_requests` | In `concurrency` mode: the first request of each concurrent request. These are not in the latency numbers. |

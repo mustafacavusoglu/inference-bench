@@ -273,6 +273,8 @@ For endpoints behind an API gateway, with tenant routing, a non-Bearer auth head
 - In concurrency mode, per level: the workers do not start at the same instant but spread over one request duration (the previous level's E2E p50, or a calibration estimate for the first level); the first request of each worker is the level warmup and is not in the statistics (`stages[].warmup_requests`). Measured requests per level: `max(requests_per_stage, 4 × level)`.
 - Every run uses a new random seed, written to `resolved.seed`. To send the same prompts again, put `"seed": <value>` in the config. The user message of each request starts with a few random words (a nonce), so vLLM's prefix cache cannot reuse prompts of an earlier run or level. The `shared_prefix_tokens` prefix is shared on purpose and comes before the nonce. ShareGPT and custom datasets are used without repeats (shuffled order), and reshuffled when all rows are used.
 - Per-request timeout is configurable.
+- **Capacity search** (`load.search`, instead of `levels`; both together are a validation error): `"search": {"min": 1, "max": 256, "max_steps": 8, "confirm": true}` finds the highest level that meets the SLO. It starts at `min` and doubles the level until the SLO breaks or `max` is reached, then bisects between the last good and the first bad level (whole numbers in concurrency mode, 2 significant digits in rate mode) until the gap is ≤ 10% or `max_steps` stages ran. "Meets the SLO" is the same rule as the report's SLO capacity: p95 TTFT ≤ `slo.ttft_ms`, p95 TPOT ≤ `slo.tpot_ms`, errors ≤ 1%. `confirm: true` measures the found level once more with 2× the requests; if it fails, the result steps down to the next lower passing level. Every probe is a normal stage (`stages[]` keeps run order; the charts sort by level). The run file gets `search: {found_level, probes: [{level, pass, confirm}], confirmed}`; the CLI and the report insights print it. In a multi-target config each target searches on its own, and a target's `search` replaces a shared `levels` (and the other way round). Example: `search.example.json`.
+- `load.min_duration_s` (default 0): a stage keeps sending until it has also run this many seconds, after `requests_per_stage`. Use ~60 with Prometheus/DCGM, which is scraped every 15–30 s, so every stage has GPU samples.
 
 **Prompt source**
 
@@ -644,6 +646,7 @@ All are demo data from `ibench mock`.
 - `capacity.go`: capacity plan (replicas, GPUs, cost); `compare.go`: `ibench compare`, `-fail-under`, CSV export
 - `mock.go`: fake vLLM server
 - `multi.go`: multi-target runs (`targets`), `multi.example.json`: example config
+- `search.go`: SLO-driven capacity search (`load.search`), `search.example.json`: example config
 - `sweep.go`: server parameter sweep (`ibench sweep`), `sweep.example.json`: example config
 - `gpu_local.go`: local `nvidia-smi` GPU telemetry
 - `nethealth.go`: network probe and client health (CPU, bytes, timer lag)

@@ -362,6 +362,7 @@ func printStages(w io.Writer, r *Run) {
 			s.TTFT.P50, s.TTFT.P95, tpot50, tpot95, s.GoodputPct, s.Errors, mark)
 	}
 	tw.Flush()
+	printSearch(w, r)
 }
 
 // multiCLI runs a config with "targets": out is a directory with <target>.json, summary.json and comparison.html.
