@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,9 +32,10 @@ import (
 var safeID = regexp.MustCompile(`^[\w.-]{1,80}$`)
 
 type server struct {
-	dir     string
-	mu      sync.Mutex
-	current *Runner
+	dir  string
+	mu   sync.Mutex
+	live []*Runner          // runners of the latest start: one run, or every target of a group
+	stop context.CancelFunc // stops them all; nil when nothing runs
 }
 
 func (s *server) runsDir() string     { return filepath.Join(s.dir, "runs") }
@@ -77,7 +79,7 @@ func newServer(dir string) (*server, error) {
 	// runs left "running" by a crashed/restarted pod
 	files, _ := filepath.Glob(filepath.Join(s.runsDir(), "*.json"))
 	for _, f := range files {
-		if r, err := readRun(f); err == nil && r.Status == "running" {
+		if r, err := readRun(f); err == nil && (r.Status == "running" || r.Status == "queued") {
 			r.Status, r.Error = "failed", ptr("Pod yeniden başladı, test yarıda kaldı")
 			saveRun(f)(r)
 		}
@@ -94,14 +96,20 @@ func readRun(path string) (*Run, error) {
 	return r, json.Unmarshal(b, r)
 }
 
-func (s *server) active() *Runner {
+// active returns the live runner with this id (nil if none) and whether its start is still in progress.
+func (s *server) active(id string) (*Runner, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.current
+	for _, rn := range s.live {
+		if rn.run.ID == id {
+			return rn, s.stop != nil
+		}
+	}
+	return nil, false
 }
 
 func (s *server) load(id string) (*Run, error) {
-	if cur := s.active(); cur != nil && cur.run.ID == id {
+	if cur, _ := s.active(id); cur != nil {
 		return cur.run, nil
 	}
 	if !safeID.MatchString(id) {
@@ -155,8 +163,8 @@ func (s *server) routes() http.Handler {
 		reply(w, run.JSON())
 	})
 	mux.HandleFunc("POST /api/runs/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
-		cur := s.active()
-		if cur == nil || cur.run.ID != r.PathValue("id") || cur.run.status() != "running" {
+		cur, busy := s.active(r.PathValue("id"))
+		if cur == nil || !busy || !slices.Contains([]string{"running", "queued"}, cur.run.status()) {
 			fail(w, 409, "Bu test çalışmıyor")
 			return
 		}
@@ -164,13 +172,17 @@ func (s *server) routes() http.Handler {
 			fail(w, 403, "Bu testi yalnız sahibi ("+cur.run.Owner+") durdurabilir")
 			return
 		}
-		cur.Stop()
+		s.mu.Lock()
+		if s.stop != nil {
+			s.stop() // a group stops as a whole
+		}
+		s.mu.Unlock()
 		reply(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("DELETE /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if cur := s.active(); cur != nil && cur.run.ID == id && cur.run.status() == "running" {
-			fail(w, 409, "Çalışan test silinemez, önce durdurun")
+		if cur, busy := s.active(id); cur != nil && busy {
+			fail(w, 409, "Çalışan test (veya çalışan grubun testi) silinemez, önce durdurun")
 			return
 		}
 		run, err := s.load(id)
@@ -255,27 +267,64 @@ func (s *server) resolve(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	cfg, err := parseConfig(body)
+	mc, multi, err := parseMulti(body)
+	if err == nil && !multi {
+		var cfg Config
+		cfg, err = parseConfig(body)
+		mc.Targets = []Config{cfg}
+	}
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
 	}
-	if err := checkNamespace(cfg.Endpoint); err != nil {
-		fail(w, 403, err.Error())
-		return
+	for _, cfg := range mc.Targets {
+		if err := checkNamespace(cfg.Endpoint); err != nil {
+			fail(w, 403, err.Error())
+			return
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.current != nil && s.current.run.status() == "running" {
-		fail(w, 409, "Zaten çalışan bir test var: "+s.current.run.Name)
+	if s.stop != nil {
+		name := s.live[0].run.Name
+		if g := s.live[0].run.Group; g != nil {
+			name = cmp.Or(g.Name, g.ID) + " (grup)"
+		}
+		fail(w, 409, "Zaten çalışan bir test var: "+name)
 		return
 	}
-	id := newRunID()
-	s.current = NewRunner(id, cfg, s.dir, saveRun(filepath.Join(s.runsDir(), id+".json")))
-	s.current.run.Owner = user(r)
-	s.current.save(s.current.run)
-	go s.current.Run(context.Background())
-	reply(w, map[string]string{"id": id})
+	gid := newRunID()
+	mk := func(i int, cfg Config) *Runner {
+		id := gid
+		if multi {
+			id = fmt.Sprintf("%s-%d", gid, i+1) // group members sort together in the history
+		}
+		rn := NewRunner(id, cfg, s.dir, saveRun(filepath.Join(s.runsDir(), id+".json")))
+		rn.run.Owner = user(r)
+		return rn
+	}
+	if multi {
+		s.live = groupRunners(mc, gid, mk)
+	} else {
+		s.live = []*Runner{mk(0, mc.Targets[0])}
+	}
+	for _, rn := range s.live {
+		rn.save(rn.run)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stop = cancel
+	go func(rns []*Runner) {
+		runGroup(ctx, rns, mc.Parallel)
+		s.mu.Lock()
+		s.stop = nil
+		s.mu.Unlock()
+		cancel()
+	}(s.live)
+	res := map[string]string{"id": s.live[0].run.ID}
+	if multi {
+		res["group"] = gid
+	}
+	reply(w, res)
 }
 
 func newRunID() string {
@@ -291,6 +340,7 @@ func (s *server) list(w http.ResponseWriter, _ *http.Request) {
 		Status      string            `json:"status"`
 		Created     string            `json:"created"`
 		Owner       string            `json:"owner,omitempty"`
+		Group       *RunGroup         `json:"group,omitempty"`
 		Model       string            `json:"model"`
 		StagesDone  int               `json:"stages_done"`
 		StagesTotal int               `json:"stages_total"`
@@ -308,7 +358,7 @@ func (s *server) list(w http.ResponseWriter, _ *http.Request) {
 		}
 		var r Run
 		json.Unmarshal(run.JSON(), &r) // consistent snapshot of a possibly-running run
-		it := item{ID: strings.TrimSuffix(filepath.Base(f), ".json"), Name: r.Name, Status: r.Status, Created: r.Created, Owner: r.Owner, Model: r.Config.Model,
+		it := item{ID: strings.TrimSuffix(filepath.Base(f), ".json"), Name: r.Name, Status: r.Status, Created: r.Created, Owner: r.Owner, Group: r.Group, Model: r.Config.Model,
 			StagesDone: len(r.Stages), StagesTotal: len(r.Config.Load.Levels), Labels: r.Config.Labels}
 		if r.Resolved != nil {
 			it.Model = r.Resolved.Model

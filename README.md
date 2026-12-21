@@ -28,6 +28,7 @@ Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölç
 - [Hazır binary (OpenShift pod, amd64 / arm64)](#hazır-binary-openshift-pod-amd64--arm64)
 - [CLI](#cli)
 - [Özel rapor](#özel-rapor)
+- [Çok hedefli ölçüm](#çok-hedefli-ölçüm)
 - [Sunucu parametre sweep'i](#sunucu-parametre-sweepi)
 - [Endpoint tipleri](#endpoint-tipleri)
 - [Yük ve prompt ayarları](#yük-ve-prompt-ayarları)
@@ -90,6 +91,7 @@ Dikkat edilecekler:
 |---|---|
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web arayüzü + API. `DATA_DIR` ortam değişkeni de çalışır. Çalıştırmalar data dizininde JSON olarak saklanır (OpenShift'te PVC). |
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Arayüzsüz çalıştırma (CI veya OpenShift Job). Seviye başına özet tablo basar. |
+| `ibench run -f multi.json [-o outdir]` | Config'te `targets` varsa: her hedef için bir run (sırayla ya da `"parallel": true` ile aynı anda), `summary.json` + `comparison.html`. Bkz. [Çok hedefli ölçüm](#çok-hedefli-ölçüm). |
 | `ibench sweep -f sweep.json [-o outdir]` | Sunucuyu podman/docker ile her bayrak varyantı için başlat, her birini ölç, `comparison.html` + `summary.json` yaz. Bkz. [Sunucu parametre sweep'i](#sunucu-parametre-sweepi). |
 | `ibench report [-o report.html] run1.json [run2.json ...]` | Tek rapor; birden fazla dosya verirsen karşılaştırma raporu. `-o` yoksa stdout'a yazar (`> report.html` da olur). |
 | `ibench report -f report.json > report.html` | Özel rapor: hangi run dosyaları ve hangi metrikler. Bkz. [Özel rapor](#özel-rapor). |
@@ -123,6 +125,36 @@ Raporu özelleştirmek için run dosyalarını ve görmek istediğin metrikleri 
 - `runs`: 1–8 run dosyası. Düz dosya adı ya da `{"file", "name"}`; `name` rapordaki etiketi değiştirir. Göreli yollar `report.json`'ın klasörüne göredir.
 - `metrics`: her metrik için yüke göre bir grafik (her model bir çizgi) ve seviye bazında tabloda bir sütun. TTFT/TPOT yüzdeliklerinde SLO çizgisi çizilir, p95 SLO'yu aşarsa tabloda kırmızı görünür. Boş bırakırsan standart rapor/karşılaştırma çıkar (yalnız başlık ve etiketler değişir).
 - Bilinmeyen alan, bilinmeyen ya da tekrarlanan metrik hata verir (çıkış kodu 2).
+
+## Çok hedefli ölçüm
+
+Bir config dosyası birden fazla hedef (model / endpoint) ölçebilir. Ortak ayarlar bir kez yazılır, her hedef kendi alanlarını üstüne koyar (örnek: `multi.example.json`):
+
+```json
+{
+  "name": "Q1 kapasite",
+  "parallel": false,
+  "targets": [
+    { "name": "Llama 8B", "endpoint": { "type": "service", "name": "llama-8b-predictor", "namespace": "models", "port": 80 } },
+    { "name": "Qwen 7B", "endpoint": { "type": "url", "url": "https://qwen.apps.example.com" }, "model": "qwen", "slo": { "ttft_ms": 1500 } }
+  ],
+  "dataset": { "input_tokens": 512, "output_tokens": 256 },
+  "load": { "levels": [1, 2, 4, 8, 16, 32, 64], "requests_per_stage": 100 },
+  "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+}
+```
+
+```bash
+./ibench run -f multi.json -o results/q1
+```
+
+- Hedefte yazılabilen alanlar: `name`, `endpoint` (zorunlu), `model`, `slo`, `dataset`, `load`, `ignore_eos`. Başka alan hata verir. Nesneler alan alan birleşir: yukarıdaki Qwen hedefinin `slo.tpot_ms` değeri ortak config'ten gelir. Diziler (`load.levels`) tümüyle değişir. Ortak `endpoint.headers` veya `verify_tls` her hedefe eklenir.
+- En fazla 8 hedef (karşılaştırma raporunda 8 seri rengi var). Adı olmayan hedef `hedef-N` olur. Hedef adları tekrar edemez.
+- `"parallel": false` (varsayılan): hedefler sırayla ölçülür. `"parallel": true`: hepsi aynı anda ölçülür; paylaşılan GPU'larda veya ortak bir gateway'de hedeflerin birbirine etkisini ve toplam kapasiteyi görmek için. Bu kipte istemcinin CPU'su ve ağı da paylaşılır; her run dosyasında bir uyarı olur.
+- `-o` bir klasördür (varsayılan `multi-<id>/`). İçine her hedef için `<hedef-adı>.json` (normal run dosyası; `group` alanında grup kimliği, kip ve hedef adları), `summary.json` (hedef başına durum, SLO içi kapasite, o seviyedeki tok/s, tepe tok/s, hata sayısı) ve `comparison.html` (karşılaştırma raporu) yazılır. `-html` bu kipte kullanılmaz.
+- Eşzamanlı grubun raporu başlıkta "aynı anda koşuldu" der ve her yük seviyesinde hedeflerin toplam çıkış tok/s tablosunu gösterir (seviyeler eşleşiyorsa).
+- Çıkış kodu: `0` yalnız tüm hedefler `done` ise, `1` en az bir hedef başarısız/durduruldu, `2` config geçersiz. Ctrl+C tüm hedefleri durdurur; başlamamış hedefler `stopped` olarak kaydedilir.
+- `ibench serve`: `POST /api/runs` aynı config'i kabul eder. Her hedef ayrı bir kayıtlı run olur (kimlik `<grup>-1`, `<grup>-2`, ...), sıradakiler geçmişte "sırada" görünür. Grup bitene kadar yeni test başlatılamaz; gruptaki herhangi bir testi durdurmak tüm grubu durdurur. `IBENCH_NAMESPACES` her hedef için kontrol edilir. Geçmişte grup adı ve "Grubu karşılaştır" bağlantısı görünür. Arayüzdeki form tek hedeflidir; grup API ile başlatılır.
 
 ## Sunucu parametre sweep'i
 
@@ -566,6 +598,7 @@ Hepsi `ibench mock` demo verisidir.
 - `server.go`: HTTP API
 - `report.go`: HTML rapor
 - `mock.go`: sahte vLLM sunucusu
+- `multi.go`: çok hedefli ölçüm (`targets`), `multi.example.json`: örnek config
 - `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config
 - `gpu_local.go`: yerel `nvidia-smi` GPU telemetrisi
 - `nethealth.go`: ağ ölçümü ve istemci sağlığı (CPU, bayt, zamanlayıcı gecikmesi)

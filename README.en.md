@@ -28,6 +28,7 @@ Only one benchmark runs at a time. Parallel runs would distort each other's meas
 - [Prebuilt binaries (OpenShift pod, amd64 / arm64)](#prebuilt-binaries-openshift-pod-amd64--arm64)
 - [CLI](#cli)
 - [Custom report](#custom-report)
+- [Multi-target runs](#multi-target-runs)
 - [Server parameter sweep](#server-parameter-sweep)
 - [Endpoint types](#endpoint-types)
 - [Load and prompt settings](#load-and-prompt-settings)
@@ -90,6 +91,7 @@ Notes:
 |---|---|
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web UI + API. The `DATA_DIR` environment variable also works. Runs are stored as JSON under the data dir (a PVC on OpenShift). |
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Headless run (CI or an OpenShift Job). Prints a per-level summary table. |
+| `ibench run -f multi.json [-o outdir]` | When the config has `targets`: one run per target (one after another, or all at once with `"parallel": true`), `summary.json` + `comparison.html`. See [Multi-target runs](#multi-target-runs). |
 | `ibench sweep -f sweep.json [-o outdir]` | Start the server in podman/docker once per flag variant, benchmark each, write `comparison.html` + `summary.json`. See [Server parameter sweep](#server-parameter-sweep). |
 | `ibench report [-o report.html] run1.json [run2.json ...]` | One report, or a comparison report when you pass several files. Without `-o` it writes to stdout (`> report.html` also works). |
 | `ibench report -f report.json > report.html` | Custom report: which run files and which metrics. See [Custom report](#custom-report). |
@@ -123,6 +125,36 @@ To customise the report, write the run files and the metrics you want to see int
 - `runs`: 1–8 run files. A plain file name or `{"file", "name"}`; `name` changes the label in the report. Relative paths are relative to the folder of `report.json`.
 - `metrics`: one chart over load per metric (one line per model) and one column in the per-level table. TTFT/TPOT percentiles get the SLO line; a p95 above the SLO is red in the table. Leave it empty to get the standard report or comparison (only the title and labels change).
 - An unknown field, or an unknown or repeated metric, is an error (exit code 2).
+
+## Multi-target runs
+
+One config file can measure several targets (models / endpoints). The shared settings are written once; each target puts its own fields on top (example: `multi.example.json`):
+
+```json
+{
+  "name": "Q1 capacity",
+  "parallel": false,
+  "targets": [
+    { "name": "Llama 8B", "endpoint": { "type": "service", "name": "llama-8b-predictor", "namespace": "models", "port": 80 } },
+    { "name": "Qwen 7B", "endpoint": { "type": "url", "url": "https://qwen.apps.example.com" }, "model": "qwen", "slo": { "ttft_ms": 1500 } }
+  ],
+  "dataset": { "input_tokens": 512, "output_tokens": 256 },
+  "load": { "levels": [1, 2, 4, 8, 16, 32, 64], "requests_per_stage": 100 },
+  "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+}
+```
+
+```bash
+./ibench run -f multi.json -o results/q1
+```
+
+- A target may set `name`, `endpoint` (required), `model`, `slo`, `dataset`, `load` and `ignore_eos`. Any other field is an error. Objects are merged field by field: the Qwen target above keeps `slo.tpot_ms` from the shared config. Arrays (`load.levels`) are replaced. A shared `endpoint.headers` or `verify_tls` is added to every target.
+- At most 8 targets (the comparison report has 8 series colours). A target without a name becomes `hedef-N`. Target names must be unique.
+- `"parallel": false` (default): the targets run one after another. `"parallel": true`: all run at the same time, to see how targets on shared GPUs or behind one gateway affect each other and what the total capacity is. The client CPU and network are shared too; every run file gets a warning.
+- `-o` is a directory (default `multi-<id>/`). It gets `<target-name>.json` per target (a normal run file; the `group` field holds the group id, the mode and the target names), `summary.json` (per target: status, SLO capacity, tok/s at that level, peak tok/s, error count) and `comparison.html` (the comparison report). `-html` is not used in this mode.
+- The report of a parallel group says "aynı anda koşuldu" (ran at the same time) in the subtitle and shows the total output tok/s of all targets at each load level (when the levels match).
+- Exit code: `0` only if all targets are `done`, `1` if a target failed or was stopped, `2` for an invalid config. Ctrl+C stops all targets; targets that did not start are saved as `stopped`.
+- `ibench serve`: `POST /api/runs` accepts the same config. Each target becomes its own stored run (id `<group>-1`, `<group>-2`, ...); waiting targets show as "sırada" (queued) in the history. No new test can start until the group is done; stopping any run of the group stops the whole group. `IBENCH_NAMESPACES` is checked for every target. The history shows the group name and a "Grubu karşılaştır" (compare group) link. The UI form makes single-target runs; start a group through the API.
 
 ## Server parameter sweep
 
@@ -581,6 +613,7 @@ All are demo data from `ibench mock`.
 - `server.go`: HTTP API
 - `report.go`: HTML report
 - `mock.go`: fake vLLM server
+- `multi.go`: multi-target runs (`targets`), `multi.example.json`: example config
 - `sweep.go`: server parameter sweep (`ibench sweep`), `sweep.example.json`: example config
 - `gpu_local.go`: local `nvidia-smi` GPU telemetry
 - `nethealth.go`: network probe and client health (CPU, bytes, timer lag)

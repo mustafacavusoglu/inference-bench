@@ -189,7 +189,7 @@ async function api(path, opts){
 const num = (id, d) => { const v = parseFloat($(id).value); return isFinite(v) ? v : d; };
 const fmt = (v, d = 0) => (v == null || !isFinite(v)) ? '–' : Number(v).toLocaleString('tr-TR', {maximumFractionDigits: d, minimumFractionDigits: d});
 const dt = s => s ? new Date(s).toLocaleString('tr-TR', {dateStyle:'short', timeStyle:'short'}) : '–';
-const STATUS = {running:'çalışıyor', done:'bitti', failed:'hata', stopped:'durduruldu'};
+const STATUS = {running:'çalışıyor', queued:'sırada', done:'bitti', failed:'hata', stopped:'durduruldu'};
 const badge = s => `<span class="badge ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
@@ -404,7 +404,7 @@ async function loadHistory(){
   [...sel].forEach(id => { if (!list.some(r => r.id === id)) sel.delete(id); });
   $('hist').innerHTML = list.length ? `<thead><tr><th></th><th>Ad / model</th><th class="l">Tarih / sahip</th><th class="l">Durum</th><th>Tepe tok/s</th><th>En iyi TTFT p50</th><th></th></tr></thead><tbody>` +
     list.map(r => `<tr data-id="${esc(r.id)}"><td><input type="checkbox" class="sel" ${sel.has(r.id) ? 'checked' : ''}></td>
-      <td class="l"><b>${esc(r.name || r.id)}</b><br><span class="muted">${esc(r.model || '')}</span>${r.labels ? `<br><span class="muted">${esc(labelStr(r.labels))}</span>` : ''}</td><td class="l">${esc(dt(r.created))}${r.owner ? `<br><span class="muted">${esc(r.owner)}</span>` : ''}</td>
+      <td class="l"><b>${esc(r.name || r.id)}</b><br><span class="muted">${esc(r.model || '')}</span>${r.labels ? `<br><span class="muted">${esc(labelStr(r.labels))}</span>` : ''}${groupCell(r, list)}</td><td class="l">${esc(dt(r.created))}${r.owner ? `<br><span class="muted">${esc(r.owner)}</span>` : ''}</td>
       <td class="l">${badge(r.status)} <span class="muted">${esc(r.stages_done ?? 0)}/${esc(r.stages_total ?? '?')}</span></td>
       <td>${fmt(r.peak_out_tok_per_s, 1)}</td><td>${fmt(r.best_ttft_p50_ms)} ms</td>
       <td><a href="/api/runs/${encodeURIComponent(r.id)}/report" target="_blank" rel="noopener">Rapor</a>
@@ -412,6 +412,13 @@ async function loadHistory(){
     : '<tbody><tr><td class="l muted">Henüz test yok.</td></tr></tbody>';
   syncCmp(); markCur();
   return list;
+}
+// a run of a multi-target config: group name, mode and a link that compares every run of the group
+function groupCell(r, list){
+  const g = r.group; if (!g) return '';
+  const ids = list.filter(x => x.group && x.group.id === g.id).map(x => encodeURIComponent(x.id));
+  return `<br><span class="muted">grup: ${esc(g.name || g.id)} · ${g.parallel ? 'aynı anda' : 'sırayla'}</span>` +
+    (ids.length > 1 ? ` <a href="/api/compare?ids=${ids.join(',')}" target="_blank" rel="noopener">Grubu karşılaştır</a>` : '');
 }
 $('hist').addEventListener('click', async e => {
   const tr = e.target.closest('tr[data-id]'); if (!tr) return;

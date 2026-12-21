@@ -17,7 +17,7 @@ One benchmark writes two files:
 1. Do not compile. Use the prebuilt binary `./bin/ibench`.
 2. Do not invent an endpoint URL, a model name or an SLO value. Ask the user for each missing value.
 3. Write all output files to a writable directory. In an OpenShift pod, use `/tmp`.
-4. Run one benchmark at a time. Two parallel benchmarks change the results of each other.
+4. Run one benchmark at a time. Two parallel benchmarks change the results of each other. Exception: a multi-target config with `"parallel": true`, when the user asks for it (see [Procedure: measure several targets](#procedure-measure-several-targets)).
 5. Report only numbers that you read from the run file or from the command output.
 6. Do not write an API key into a file. Put the API key in the `IBENCH_API_KEY` environment variable. For a secret in a custom header, write `${VAR}` in the config and set `VAR` in the environment.
 7. Do not use `ibench mock` results as real measurements. The mock is a fake server for tests.
@@ -140,12 +140,49 @@ oc cp <pod>:/tmp/report.html report.html
 oc cp <pod>:/tmp/run.json run.json
 ```
 
+## Procedure: measure several targets
+
+Use this procedure when the user wants to measure two or more models or endpoints with the same settings.
+One config file with `targets` makes one run for each target.
+
+1. Copy `multi.example.json` to `/tmp/multi.json`.
+2. Write the shared settings one time at the top level: `name` (the group label), `dataset`, `load`, `slo`.
+3. Write one object in `targets` for each target. Each target must have `endpoint`. A target can also have `name`, `model`, `slo`, `dataset`, `load` and `ignore_eos`. Other fields in a target cause exit code `2`.
+4. Set `parallel`:
+   - `false` (default): `ibench` measures the targets one after the other. Use this value if the user does not tell you a different value.
+   - `true`: `ibench` measures all targets at the same time. Use this value only when the user wants to know how the targets change the results of each other (shared GPUs or one shared gateway), or the total capacity. The CPU and the network of the client are shared too. Tell the user this.
+5. Do a short test run first (see step 3 of the procedure above, and use `-o /tmp/smoke-multi`).
+6. Do the full run:
+
+```bash
+./bin/ibench run -f /tmp/multi.json -o /tmp/multi-out
+echo "exit code: $?"
+```
+
+`-o` is a directory. Do not use `-html`: the exit code is then `2`.
+The directory gets these files:
+
+| File | Contents |
+|---|---|
+| `<target>.json` | The run file of one target. `<target>` is the target `name`; characters other than `A-Z a-z 0-9 . _ -` become `-`. |
+| `summary.json` | `targets[]`: `name`, `status`, `error`, `run_file`, `model`, `errors`, `recommended_level` (SLO capacity), `recommended_out_tok_per_s`, `recommended_ttft_p95_ms`, `recommended_tpot_p95_ms`, `peak_out_tok_per_s`. Also `id`, `name`, `parallel`. |
+| `comparison.html` | The comparison report of all targets that have data. |
+
+Stdout has the table of load levels for each target, and then one summary table with one row for each target.
+Give the user the values from step 6 of the procedure above for each target.
+
+Rules for the config:
+
+- Maximum 8 targets.
+- Target names must be different. A target without `name` gets the name `hedef-N`.
+- An object in a target is merged with the shared object field by field. Example: a target with `"slo": {"ttft_ms": 1500}` keeps `slo.tpot_ms` from the top level. A list, for example `load.levels`, is replaced.
+
 ## Exit codes of `ibench run`
 
 | Exit code | Meaning |
 |---|---|
-| `0` | The run is complete. The run file has status `done`. |
-| `1` | The run failed or was stopped (stderr has a line that starts with `hata:`), or a result file (`-o`, `-html`) could not be written. |
+| `0` | The run is complete. The run file has status `done`. For a config with `targets`: all targets have status `done`. |
+| `1` | The run failed or was stopped (stderr has a line that starts with `hata:`), or a result file (`-o`, `-html`) could not be written. For a config with `targets`: one or more targets did not get status `done`. |
 | `2` | `-f` is missing, the config file is missing or not valid, or `-o` / `-html` is not writable (checked before the run). Stderr gives the reason. No request was sent. |
 
 `ibench help`, `-h` and `--help` print the usage on stdout with exit code `0`. `ibench version`, `-v` and `--version` print the version.
@@ -220,8 +257,9 @@ The run file is JSON. These are the fields that you need:
 
 | Field | Meaning |
 |---|---|
-| `status` | `done`, `failed` or `stopped` |
+| `status` | `done`, `failed` or `stopped`. In `ibench serve`, a target of a group that did not start yet has `queued`. |
 | `error` | Reason, when `status` is `failed` |
+| `group` | Only for a target of a config with `targets`: `id`, `name`, `parallel`, `targets` (all target names) |
 | `warnings` | List of warning texts (Turkish) |
 | `resolved.base_url`, `resolved.model` | The address and the model that `ibench` used |
 | `resolved.seed` | The random seed of the prompts |
@@ -323,6 +361,7 @@ Stop the mock server after the test.
 | `./bin/ibench report run.json > report.html` | Makes the report again from a run file. `-o report.html` writes a file instead of stdout. |
 | `./bin/ibench report -f report.json > report.html` | Makes a custom report. See [Custom report](#custom-report). |
 | `./bin/ibench report -metrics` | Lists the metric names for `report.json` |
+| `./bin/ibench run -f multi.json -o outdir` | A config with `targets`. See [Procedure: measure several targets](#procedure-measure-several-targets). In `ibench serve`, `POST /api/runs` accepts the same config: each target becomes one stored run with the id `<group>-N`. A group is active until all targets are complete. A stop request for one run of the group stops the full group. |
 | `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. |
 
 ## If you change the code

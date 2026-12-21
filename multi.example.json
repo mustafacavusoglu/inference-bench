@@ -1,0 +1,19 @@
+{
+  "name": "Q1 kapasite",
+  "parallel": false,
+  "targets": [
+    {
+      "name": "Llama 8B",
+      "endpoint": { "type": "service", "name": "llama-8b-predictor", "namespace": "models", "port": 80 }
+    },
+    {
+      "name": "Qwen 7B",
+      "endpoint": { "type": "url", "url": "https://qwen.apps.example.com" },
+      "model": "qwen",
+      "slo": { "ttft_ms": 1500 }
+    }
+  ],
+  "dataset": { "type": "synthetic", "input_tokens": 512, "output_tokens": 256 },
+  "load": { "mode": "concurrency", "levels": [1, 2, 4, 8, 16, 32, 64], "requests_per_stage": 100 },
+  "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+}

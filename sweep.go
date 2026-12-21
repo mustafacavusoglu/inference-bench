@@ -240,17 +240,38 @@ func lastLines(s string, n int) string {
 // ---------------------------------------------------------------- sweep
 
 type SweepResult struct {
-	Variant        SweepVariant `json:"variant"`
-	Status         string       `json:"status"` // done | failed | stopped
-	Error          string       `json:"error,omitempty"`
-	RunFile        string       `json:"run_file,omitempty"`
-	StartupS       float64      `json:"startup_s,omitempty"`
-	KVTokens       *int         `json:"kv_cache_tokens,omitempty"`
-	RecLevel       *float64     `json:"recommended_level,omitempty"`
-	RecOutTokPerS  *float64     `json:"recommended_out_tok_per_s,omitempty"`
-	RecTTFTp95     *float64     `json:"recommended_ttft_p95_ms,omitempty"`
-	RecTPOTp95     *float64     `json:"recommended_tpot_p95_ms,omitempty"`
-	PeakOutTokPerS *float64     `json:"peak_out_tok_per_s,omitempty"`
+	Variant  SweepVariant `json:"variant"`
+	Status   string       `json:"status"` // done | failed | stopped
+	Error    string       `json:"error,omitempty"`
+	RunFile  string       `json:"run_file,omitempty"`
+	StartupS float64      `json:"startup_s,omitempty"`
+	KVTokens *int         `json:"kv_cache_tokens,omitempty"`
+	Capacity
+}
+
+// Capacity is the headline of one run in a summary.json: SLO capacity and peak throughput.
+type Capacity struct {
+	RecLevel       *float64 `json:"recommended_level,omitempty"`
+	RecOutTokPerS  *float64 `json:"recommended_out_tok_per_s,omitempty"`
+	RecTTFTp95     *float64 `json:"recommended_ttft_p95_ms,omitempty"`
+	RecTPOTp95     *float64 `json:"recommended_tpot_p95_ms,omitempty"`
+	PeakOutTokPerS *float64 `json:"peak_out_tok_per_s,omitempty"`
+}
+
+func capacityOf(r *Run) (c Capacity) {
+	if rec := recommend(r); rec != nil {
+		c.RecLevel, c.RecOutTokPerS = pf(rec.Level), pf(rec.OutTokPerS)
+		c.RecTTFTp95 = pf(rec.TTFT.P95)
+		if rec.TPOT != nil {
+			c.RecTPOTp95 = pf(rec.TPOT.P95)
+		}
+	}
+	for _, s := range r.Stages {
+		if c.PeakOutTokPerS == nil || s.OutTokPerS > *c.PeakOutTokPerS {
+			c.PeakOutTokPerS = pf(s.OutTokPerS)
+		}
+	}
+	return c
 }
 
 type SweepSummary struct {
@@ -347,18 +368,7 @@ func runSweep(ctx context.Context, sc SweepConfig, rt containerRuntime, outDir, 
 		if r.Error != nil {
 			res.Error = *r.Error
 		}
-		if rec := recommend(r); rec != nil {
-			res.RecLevel, res.RecOutTokPerS = pf(rec.Level), pf(rec.OutTokPerS)
-			res.RecTTFTp95 = pf(rec.TTFT.P95)
-			if rec.TPOT != nil {
-				res.RecTPOTp95 = pf(rec.TPOT.P95)
-			}
-		}
-		for _, s := range r.Stages {
-			if res.PeakOutTokPerS == nil || s.OutTokPerS > *res.PeakOutTokPerS {
-				res.PeakOutTokPerS = pf(s.OutTokPerS)
-			}
-		}
+		res.Capacity = capacityOf(r)
 		if r.Status == "done" {
 			runFiles = append(runFiles, file)
 		}
@@ -415,12 +425,6 @@ func writeJSONFile(path string, v any) error {
 func printSweep(w io.Writer, sum *SweepSummary) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
 	fmt.Fprintln(tw, "variant\tdurum\tbaşlangıç sn\tKV token\tSLO içi seviye\tçıkış tok/s\tTTFT p95\tTPOT p95\ttepe tok/s\t")
-	num := func(p *float64, f string) string {
-		if p == nil {
-			return "-"
-		}
-		return fmt.Sprintf(f, *p)
-	}
 	for _, r := range sum.Results {
 		kv := "-"
 		if r.KVTokens != nil {
@@ -434,4 +438,12 @@ func printSweep(w io.Writer, sum *SweepSummary) {
 			num(r.RecLevel, "%g"), num(r.RecOutTokPerS, "%.0f"), num(r.RecTTFTp95, "%.0f"), num(r.RecTPOTp95, "%.1f"), num(r.PeakOutTokPerS, "%.0f"), mark)
 	}
 	tw.Flush()
+}
+
+// num formats an optional number for the stdout tables; "-" when missing.
+func num(p *float64, f string) string {
+	if p == nil {
+		return "-"
+	}
+	return fmt.Sprintf(f, *p)
 }

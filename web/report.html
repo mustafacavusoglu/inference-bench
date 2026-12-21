@@ -422,6 +422,18 @@ function compareTable(runs) {
   return table(["Test", "Model", "SLO içi kapasite", "SLO'da tok/s", "Tepe tok/s", "TTFT p50 (ms, en düşük yük)", "Kullanıcı tok/s", "Hata", "Etiketler"], rows);
 }
 
+// runs of one parallel group ran at the same time: sum their tok/s at each load level that every target measured
+const parallelGroup = runs => runs.length > 1 && runs.every(r => r.group && r.group.parallel && r.group.id === runs[0].group.id);
+
+function totalTable(runs) {
+  const at = (r, l) => stages(r).find(s => s.level === l), lv = levelsOf(runs).filter(l => runs.every(r => at(r, l)));
+  if (!lv.length) return "";
+  const rows = lv.map(l => `<tr><td>${esc(lvl(runs[0], l))}</td>${runs.map(r => `<td>${f(tok(at(r, l)))}</td>`).join("")}` +
+    `<td><b>${f(runs.reduce((a, r) => a + tok(at(r, l)), 0))}</b></td></tr>`);
+  return `<h2>Toplam çıkış tok/s (hedefler aynı anda)</h2>` + table(["Yük (hedef başına)", ...runs.map(r => r.name), "Toplam"], rows) +
+    `<div class="sub">Yaklaşık: aynı yük seviyesindeki aşamalar aynı anda başlar ama farklı sürede biter.</div>`;
+}
+
 function configBlock(run) {
   const c = run.config, rs = run.resolved || {}, cal = run.calibration || {}, ds = c.dataset, ld = c.load;
   const data = [
@@ -493,10 +505,13 @@ function render(runs) {
   if (VIEW && VIEW.metrics.length)
     return [VIEW.title || (runs.length > 1 ? "Model karşılaştırma" : runs[0].name), runs.map(r => esc(r.name)).join(", "), customReport(runs, VIEW.metrics)];
   if (runs.length > 1) {
-    const body = `<h2>Özet</h2>${compareTable(runs)}<h2>Ne anlama geliyor?</h2>` +
+    const par = parallelGroup(runs);
+    const note = par ? `<div class="insights"><ul><li class="warn">Bu hedefler aynı anda ölçüldü: aynı GPU'ları veya gateway'i paylaşıyorlarsa sonuçlar birbirini etkiler. İstemcinin CPU'su ve ağı da paylaşıldı.</li></ul></div>` : "";
+    const body = `${note}<h2>Özet</h2>${compareTable(runs)}${par ? totalTable(runs) : ""}<h2>Ne anlama geliyor?</h2>` +
       runs.map(r => `<div class="insights"><ul><li>${insights(r)[0]}</li></ul></div>`).join("") +
       `<h2>Karşılaştırma grafikleri</h2><div class="grid">${compareCharts(runs).join("")}</div><h2>Terimler</h2>${GLOSSARY}`;
-    return ["Model karşılaştırma", runs.map(r => esc(r.name)).join(", "), body];
+    const g = runs[0].group, same = g && runs.every(r => r.group && r.group.id === g.id);
+    return [same && g.name ? g.name : "Model karşılaştırma", runs.map(r => esc(r.name)).join(", ") + (par ? " · aynı anda koşuldu" : ""), body];
   }
   const run = runs[0], rs = run.resolved || {};
   const tiles = kpis(run).map(([l, v, u, cls]) => `<div class="kpi ${cls}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="u">${esc(u)}</div></div>`).join("");

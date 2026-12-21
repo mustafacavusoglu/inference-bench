@@ -4,8 +4,10 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -47,6 +49,9 @@ const usage = `ibench — Inference Bench
 
   ibench serve  [-addr :8080] [-data ./ibench-data]      web UI + API (DATA_DIR env also works)
   ibench run    -f config.json [-o run.json] [-html report.html]
+  ibench run    -f multi.json [-o outdir]                 config with "targets": one run per target (in order, or
+                                                          all at once with "parallel": true), writes <target>.json,
+                                                          summary.json and comparison.html into outdir
   ibench sweep  -f sweep.json [-o outdir]                 start the server in podman/docker once per flag variant,
                                                           benchmark each, write comparison.html + summary.json
   ibench report run.json [run2.json ...] > report.html    one run, or a comparison
@@ -215,16 +220,18 @@ func runCLI(cfgPath, out, html string) int {
 		log.Print("config: ", err)
 		return 2
 	}
+	if mc, multi, err := parseMulti(b); err != nil {
+		log.Print(err)
+		return 2
+	} else if multi {
+		return multiCLI(mc, out, html)
+	}
 	cfg, err := parseConfig(b)
 	if err != nil {
 		log.Print(err)
 		return 2
 	}
-	if cfg.Endpoint.APIKey == "" {
-		cfg.Endpoint.APIKey = os.Getenv("IBENCH_API_KEY")
-	}
-	cfg.Prometheus.Token = os.Getenv("IBENCH_PROM_TOKEN") // only for a custom prometheus.url
-	if err := expandHeaderEnv(cfg.Endpoint.Headers); err != nil {
+	if err := cliEnv(&cfg); err != nil {
 		log.Print(err)
 		return 2
 	}
@@ -247,45 +254,12 @@ func runCLI(cfgPath, out, html string) int {
 	rn := NewRunner(id, cfg, envOr("DATA_DIR", "ibench-data"), saveRunTo(out, &saveErr))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	done := make(chan struct{})
-	go func() {
-		t := time.NewTicker(5 * time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-t.C:
-				var p Progress
-				rn.run.update(func() { p = rn.run.Progress })
-				log.Printf("%s  aşama %d/%d  seviye %g  %d/%d", p.Phase, p.Stage, p.Total, p.Level, p.Done, p.Of)
-			}
-		}
-	}()
+	stopLog := logProgress(false, rn)
 	rn.Run(ctx)
-	close(done)
+	stopLog()
 
 	r := rn.run
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(tw, "seviye\tistek/s\tçıkış tok/s\tTTFT p50\tTTFT p95\tTPOT p50\tTPOT p95\tgoodput\thata\t")
-	rec := recommend(r)
-	for _, s := range r.Stages {
-		if s.TTFT == nil {
-			fmt.Fprintf(tw, "%g\t-\t-\t-\t-\t-\t-\t-\t%d\t\n", s.Level, s.Errors)
-			continue
-		}
-		tpot50, tpot95 := 0.0, 0.0
-		if s.TPOT != nil {
-			tpot50, tpot95 = s.TPOT.P50, s.TPOT.P95
-		}
-		mark := ""
-		if rec != nil && rec.Level == s.Level {
-			mark = " ← SLO içi en yüksek"
-		}
-		fmt.Fprintf(tw, "%g\t%.2f\t%.0f\t%.0f\t%.0f\t%.1f\t%.1f\t%.0f%%\t%d\t%s\n", s.Level, s.ReqPerS, s.OutTokPerS,
-			s.TTFT.P50, s.TTFT.P95, tpot50, tpot95, s.GoodputPct, s.Errors, mark)
-	}
-	tw.Flush()
+	printStages(os.Stdout, r)
 	for _, w := range r.Warnings {
 		log.Print("uyarı: ", w)
 	}
@@ -306,5 +280,151 @@ func runCLI(cfgPath, out, html string) int {
 		}
 		return 1
 	}
+	return code
+}
+
+// cliEnv fills what only the CLI reads from the environment: the API key, the Prometheus token and ${VAR} in headers.
+func cliEnv(cfg *Config) error {
+	if cfg.Endpoint.APIKey == "" {
+		cfg.Endpoint.APIKey = os.Getenv("IBENCH_API_KEY")
+	}
+	cfg.Prometheus.Token = os.Getenv("IBENCH_PROM_TOKEN") // only for a custom prometheus.url
+	return expandHeaderEnv(cfg.Endpoint.Headers)
+}
+
+// logProgress logs the progress of every running runner each 5 s on stderr until the returned func is called.
+func logProgress(named bool, rns ...*Runner) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				for _, rn := range rns {
+					var p Progress
+					var st, name string
+					rn.run.update(func() { p, st, name = rn.run.Progress, rn.run.Status, rn.run.Name })
+					if st != "running" {
+						continue
+					}
+					prefix := ""
+					if named {
+						prefix = name + ": "
+					}
+					log.Printf("%s%s  aşama %d/%d  seviye %g  %d/%d", prefix, p.Phase, p.Stage, p.Total, p.Level, p.Done, p.Of)
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+// printStages writes the per-level table of one run (stdout of "ibench run").
+func printStages(w io.Writer, r *Run) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
+	fmt.Fprintln(tw, "seviye\tistek/s\tçıkış tok/s\tTTFT p50\tTTFT p95\tTPOT p50\tTPOT p95\tgoodput\thata\t")
+	rec := recommend(r)
+	for _, s := range r.Stages {
+		if s.TTFT == nil {
+			fmt.Fprintf(tw, "%g\t-\t-\t-\t-\t-\t-\t-\t%d\t\n", s.Level, s.Errors)
+			continue
+		}
+		tpot50, tpot95 := 0.0, 0.0
+		if s.TPOT != nil {
+			tpot50, tpot95 = s.TPOT.P50, s.TPOT.P95
+		}
+		mark := ""
+		if rec != nil && rec.Level == s.Level {
+			mark = " ← SLO içi en yüksek"
+		}
+		fmt.Fprintf(tw, "%g\t%.2f\t%.0f\t%.0f\t%.0f\t%.1f\t%.1f\t%.0f%%\t%d\t%s\n", s.Level, s.ReqPerS, s.OutTokPerS,
+			s.TTFT.P50, s.TTFT.P95, tpot50, tpot95, s.GoodputPct, s.Errors, mark)
+	}
+	tw.Flush()
+}
+
+// multiCLI runs a config with "targets": out is a directory with <target>.json, summary.json and comparison.html.
+func multiCLI(mc MultiConfig, out, html string) int {
+	if html != "" {
+		log.Print("targets olan config'de -html kullanılmaz: karşılaştırma raporu <çıktı dizini>/comparison.html dosyasına yazılır")
+		return 2
+	}
+	for i := range mc.Targets {
+		if err := cliEnv(&mc.Targets[i]); err != nil {
+			log.Printf("%s: %v", mc.Targets[i].Name, err)
+			return 2
+		}
+	}
+	gid := newRunID()
+	if out == "" {
+		out = "multi-" + gid
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		log.Printf("çıktı dizini oluşturulamadı: %v", err)
+		return 2
+	}
+	if err := checkWritable(filepath.Join(out, "summary.json")); err != nil {
+		log.Printf("çıktı dizini yazılamıyor: %v", err)
+		return 2
+	}
+	saveErrs := make([]error, len(mc.Targets))
+	rns := groupRunners(mc, gid, func(i int, cfg Config) *Runner {
+		return NewRunner(mc.Slugs[i], cfg, envOr("DATA_DIR", "ibench-data"), saveRunTo(filepath.Join(out, mc.Slugs[i]+".json"), &saveErrs[i]))
+	})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	mode := "sırayla"
+	if mc.Parallel {
+		mode = "aynı anda"
+		log.Print("uyarı: hedefler aynı anda koşuyor; istemcinin CPU'su ve ağı paylaşılıyor")
+	}
+	log.Printf("%d hedef %s ölçülüyor → %s", len(rns), mode, out)
+	stopLog := logProgress(true, rns...)
+	runGroup(ctx, rns, mc.Parallel)
+	stopLog()
+
+	sum := GroupSummary{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Created: nowISO()}
+	var runs [][]byte
+	code := 0
+	for i, rn := range rns {
+		b := rn.run.JSON() // snapshot: telemetry may still be finishing
+		var r Run
+		json.Unmarshal(b, &r)
+		sum.Targets = append(sum.Targets, targetResult(&r, mc.Slugs[i]+".json"))
+		if len(r.Stages) > 0 {
+			runs = append(runs, b)
+		}
+		fmt.Printf("\n%s (%s)\n", r.Name, r.Status)
+		if len(r.Stages) > 0 {
+			printStages(os.Stdout, &r)
+		}
+		for _, w := range r.Warnings {
+			if w != fmt.Sprintf(parallelWarning, len(rns)) { // logged once above
+				log.Printf("uyarı: %s: %s", r.Name, w)
+			}
+		}
+		if r.Error != nil {
+			log.Printf("hata: %s: %s", r.Name, *r.Error)
+		}
+		if r.Status != "done" || saveErrs[i] != nil {
+			code = 1
+		}
+	}
+	fmt.Println()
+	printTargets(os.Stdout, sum)
+	if err := writeJSONFile(filepath.Join(out, "summary.json"), sum); err != nil {
+		log.Print("summary.json yazılamadı: ", err)
+		code = 1
+	}
+	if len(runs) > 0 {
+		if err := os.WriteFile(filepath.Join(out, "comparison.html"), renderReport(runs), 0o644); err != nil {
+			log.Print("comparison.html yazılamadı: ", err)
+			code = 1
+		}
+	}
+	log.Printf("çıktılar: %s (summary.json, comparison.html, <hedef>.json)", out)
 	return code
 }
