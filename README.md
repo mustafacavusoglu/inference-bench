@@ -30,6 +30,7 @@ Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölç
 - [Özel rapor](#özel-rapor)
 - [Kapasite planı, maliyet ve CI kapısı](#kapasite-planı-maliyet-ve-ci-kapısı)
 - [Çok hedefli ölçüm](#çok-hedefli-ölçüm)
+- [Çok turlu sohbet ve giriş uzunluğu taraması](#çok-turlu-sohbet-ve-giriş-uzunluğu-taraması)
 - [Sunucu parametre sweep'i](#sunucu-parametre-sweepi)
 - [Endpoint tipleri](#endpoint-tipleri)
 - [Yük ve prompt ayarları](#yük-ve-prompt-ayarları)
@@ -183,6 +184,7 @@ Bir config dosyası birden fazla hedef (model / endpoint) ölçebilir. Ortak aya
 ./ibench run -f multi.json -o results/q1
 ```
 
+- Aynı endpoint'i birkaç giriş uzunluğunda ölçmek için `targets` yerine `dataset.input_tokens_sweep` yazın; bkz. [Çok turlu sohbet ve giriş uzunluğu taraması](#çok-turlu-sohbet-ve-giriş-uzunluğu-taraması).
 - Hedefte yazılabilen alanlar: `name`, `endpoint` (zorunlu), `model`, `slo`, `dataset`, `load`, `ignore_eos`. Başka alan hata verir. Nesneler alan alan birleşir: yukarıdaki Qwen hedefinin `slo.tpot_ms` değeri ortak config'ten gelir. Diziler (`load.levels`) tümüyle değişir. Ortak `endpoint.headers` veya `verify_tls` her hedefe eklenir.
 - En fazla 8 hedef (karşılaştırma raporunda 8 seri rengi var). Adı olmayan hedef `hedef-N` olur. Hedef adları tekrar edemez.
 - `"parallel": false` (varsayılan): hedefler sırayla ölçülür. `"parallel": true`: hepsi aynı anda ölçülür; paylaşılan GPU'larda veya ortak bir gateway'de hedeflerin birbirine etkisini ve toplam kapasiteyi görmek için. Bu kipte istemcinin CPU'su ve ağı da paylaşılır; her run dosyasında bir uyarı olur.
@@ -190,6 +192,33 @@ Bir config dosyası birden fazla hedef (model / endpoint) ölçebilir. Ortak aya
 - Eşzamanlı grubun raporu başlıkta "aynı anda koşuldu" der ve her yük seviyesinde hedeflerin toplam çıkış tok/s tablosunu gösterir (seviyeler eşleşiyorsa).
 - Çıkış kodu: `0` yalnız tüm hedefler `done` ise, `1` en az bir hedef başarısız/durduruldu, `2` config geçersiz, `3` hedeflerden biri `-fail-under` eşiğinin altında (hepsi `done` iken). Ctrl+C tüm hedefleri durdurur; başlamamış hedefler `stopped` olarak kaydedilir.
 - `ibench serve`: `POST /api/runs` aynı config'i kabul eder. Her hedef ayrı bir kayıtlı run olur (kimlik `<grup>-1`, `<grup>-2`, ...), sıradakiler geçmişte "sırada" görünür. Grup bitene kadar yeni test başlatılamaz; gruptaki herhangi bir testi durdurmak tüm grubu durdurur. `IBENCH_NAMESPACES` her hedef için kontrol edilir. Geçmişte grup adı ve "Grubu karşılaştır" bağlantısı görünür. Arayüzdeki form da grup başlatır (bir sonraki bölüm).
+
+## Çok turlu sohbet ve giriş uzunluğu taraması
+
+**Çok turlu sohbet** (`dataset.type: "multiturn"`, örnek: `multiturn.example.json`). Her işçi bütün oturumlar koşar: tur k, önceki turların tüm kullanıcı mesajlarını ve **gerçekten alınan** asistan yanıtlarını, ardından yeni kullanıcı mesajını gönderir. Böylece geçmiş uzadıkça TTFT'nin nasıl büyüdüğü ve vLLM prefix cache'in ne kadar yardım ettiği görülür.
+
+```json
+"dataset": { "type": "multiturn", "turns": 4, "think_time_ms": 2000, "input_tokens": 256, "output_tokens": 256 }
+```
+
+- `turns` (varsayılan 4, 1–50): oturum başına tur. `think_time_ms` (varsayılan 0): bir yanıt bitince sonraki tur gönderilmeden önceki kullanıcı beklemesi. `input_tokens` / `output_tokens` (± `input_std` / `output_std`) **tur başınadır**: her turun yeni kullanıcı mesajı ve yanıt uzunluğu. `shared_prefix_tokens` her oturumun başına ortak bir system mesajı koyar.
+- Önbellek bozucu rastgele kelimeler (nonce) yalnız 1. turdadır: oturumlar birbirinin önekini kullanamaz, ama sonraki turlar oturumun kendi geçmişini önbellekten meşru olarak kullanabilir.
+- Eşzamanlılık modunda seviye = eşzamanlı oturum; hız modunda seviye = saniyede başlayan oturum (sonraki turlar düşünme süresinden sonra gelir; `max_concurrency` açık istekleri sınırlar).
+- **Her tur bir istek sayılır**: `requests`, `req_per_s`, goodput, TTFT/TPOT dağılımları ve `requests_per_stage` turları sayar (oturum sayısı = istek / tur, yukarı yuvarlanır). Başarısız bir tur oturumunu bitirir (sonraki turun geçmişi eksik olurdu).
+- `stages[].by_turn[]`: tur başına `turn`, `requests`, `ok`, `ttft` (p50/p95/...), `in_tokens_mean`. Rapor "Tur bazında TTFT" grafiğini (her yük seviyesi bir çizgi) ve "Tur bazında sonuçlar" tablosunu gösterir; tabloda aşamanın önek önbelleği isabeti (`stages[].server.prefix_hit_pct`, vLLM /metrics varsa) da vardır.
+- `max_model_len` uyarısı son tura göre hesaplanır: `shared_prefix_tokens + turns × (input_tokens + output_tokens)`.
+- ShareGPT alt kümesinde çok turlu konuşma yok; çok turlu mod sentetik metin kullanır.
+
+**Giriş uzunluğu taraması** (`dataset.input_tokens_sweep`, yalnız sentetik). Aynı endpoint ve yükle her giriş uzunluğu için bir run koşar; KV cache'in tükendiği uzunluk (SLO kapasitesinin birden düştüğü yer) görünür.
+
+```json
+"dataset": { "input_tokens_sweep": [2048, 8192, 32768], "output_tokens": 256 }
+```
+
+- Config çok hedefli bir run'a açılır: her uzunluk bir hedef (`name` "giriş 8192", `dataset.input_tokens` değiştirilmiş ortak config), küçükten büyüğe sırayla ölçülür. Çıktılar çok hedefli run ile aynıdır: `-o` klasöründe `<hedef>.json`, `summary.json` (`sweep: "input_tokens"`, hedef başına `input_tokens`) ve `comparison.html`. Run dosyalarında `group.sweep: "input_tokens"` vardır.
+- Karşılaştırma raporu "Giriş uzunluğu ↔ SLO kapasitesi / tok/s / TTFT p95" grafiğini ekler (x ekseni giriş uzunluğu).
+- Giriş + çıkış `resolved.max_model_len`'e sığmayan uzunluk istek göndermeden **atlanır** (durum `skipped`, uyarı: `Giriş uzunluğu ... atlandı`); diğer uzunluklar koşar, çıkış kodu buna göre değişmez. Hepsi atlanırsa çıkış kodu `1`.
+- En fazla 8 uzunluk, tekrar edemez. `targets` ile birlikte kullanılamaz. Arayüzde: veri seti "Sentetik" iken "Giriş uzunluğu taraması" alanı (virgülle).
 
 ## Web arayüzü: grup, geçmiş, özel rapor, içe aktarma
 
@@ -316,6 +345,7 @@ API gateway, tenant ayrımı, özel auth header'ı (`X-Api-Key`, `api-key` gibi)
 - Synthetic: hedef girdi/çıktı token sayısı ± std. İsteğe bağlı ortak system-prompt öneki ile prefix caching test edilir. Uzunluklar sunucunun `usage` token sayılarına göre kalibre edilir, tokenizer indirmek gerekmez.
 - ShareGPT: 3000 konuşmalık alt küme binary'nin içinde (vLLM bench'in kullandığı dataset).
 - Custom JSONL yükleme: satır başına `{"prompt": "...", "max_tokens": 256}` veya `{"messages": [...]}`.
+- Çok turlu sohbet (`multiturn`): sentetik metinle oturumlar, tur k tüm geçmişi gönderir. Bkz. [Çok turlu sohbet ve giriş uzunluğu taraması](#çok-turlu-sohbet-ve-giriş-uzunluğu-taraması).
 
 `ignore_eos` + `min_tokens` çıktı uzunluğunu sabitler. Endpoint bunları reddederse uyarı verilip otomatik kapatılır.
 
@@ -709,6 +739,7 @@ Hepsi `ibench mock` demo verisidir.
 - `capacity.go`: kapasite planı (replika, GPU, maliyet); `compare.go`: `ibench compare`, `-fail-under`, CSV dışa aktarma
 - `mock.go`: sahte vLLM sunucusu
 - `multi.go`: çok hedefli ölçüm (`targets`), `multi.example.json`: örnek config
+- `session.go`: çok turlu sohbet oturumları (`dataset.type: "multiturn"`), `multiturn.example.json`: örnek config; `inputsweep.go`: giriş uzunluğu taraması (`dataset.input_tokens_sweep`)
 - `search.go`: otomatik kapasite araması (`load.search`), `search.example.json`: örnek config
 - `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config
 - `sweep_openshift.go`: sweep runtime `openshift` (Kubernetes API ile patch + rollout + geri yükleme)

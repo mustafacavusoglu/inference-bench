@@ -53,7 +53,7 @@ td.bad{color:var(--bad);font-weight:600}
 a{color:var(--accent)}
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--border)}
 .badge.running{color:var(--accent);border-color:var(--accent)}.badge.done{color:var(--ok);border-color:var(--ok)}
-.badge.queued{color:var(--muted)}
+.badge.queued,.badge.skipped{color:var(--muted)}
 .badge.failed{color:var(--bad);border-color:var(--bad)}.badge.stopped{color:var(--warn);border-color:var(--warn)}
 .bar{height:8px;background:var(--grid);border-radius:4px;overflow:hidden;margin:6px 0}
 .bar>div{height:100%;background:var(--accent);width:0;transition:width .4s}
@@ -120,13 +120,22 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
   <h2 style="margin-top:14px">Veri seti</h2>
   <div class="row">
     <div class="f"><label for="ds_type">Tür</label>
-      <select id="ds_type"><option value="synthetic">Sentetik</option><option value="sharegpt">ShareGPT</option><option value="custom">Özel (.jsonl)</option></select></div>
-    <div class="f" data-ds="synthetic"><label for="preset">Hazır profil</label>
+      <select id="ds_type"><option value="synthetic">Sentetik</option><option value="sharegpt">ShareGPT</option><option value="custom">Özel (.jsonl)</option><option value="multiturn">Çok turlu sohbet</option></select></div>
+    <div class="f" data-ds="synthetic,multiturn"><label for="preset">Hazır profil</label>
       <select id="preset"><option value="">Seçin…</option><option value="512,256">Sohbet (512/256)</option><option value="2048,256">RAG (2048/256)</option><option value="4096,512">Özet (4096/512)</option><option value="1024,1024">Kod (1024/1024)</option><option value="8192,256">Uzun bağlam (8192/256)</option></select></div>
   </div>
   <div class="row">
-    <div class="f" data-ds="synthetic"><label for="in_tok">Girdi token</label><input type="number" id="in_tok" value="512" min="1"></div>
+    <div class="f" data-ds="synthetic,multiturn"><label for="in_tok" id="in_lbl">Girdi token</label><input type="number" id="in_tok" value="512" min="1"></div>
     <div class="f"><label for="out_tok" id="out_lbl">Çıktı token</label><input type="number" id="out_tok" value="256" min="1"></div>
+  </div>
+  <div class="row" data-ds="multiturn">
+    <div class="f"><label for="turns">Tur sayısı (oturum başına)</label><input type="number" id="turns" value="4" min="1" max="50"></div>
+    <div class="f"><label for="think">Turlar arası düşünme süresi (ms)</label><input type="number" id="think" value="0" min="0"></div>
+    <div class="hint f full">Her oturum turları sırayla gönderir; tur k önceki tüm mesajları ve alınan yanıtları da içerir. Her tur bir istek sayılır. Seviye: eşzamanlı oturum (ya da saniyede başlayan oturum).</div>
+  </div>
+  <div class="row" data-ds="synthetic">
+    <div class="f full"><label for="in_sweep">Giriş uzunluğu taraması (opsiyonel, virgülle: 2048,8192,32768)</label><input type="text" id="in_sweep" placeholder="boş = tek giriş uzunluğu"></div>
+    <div class="hint f full">Her giriş uzunluğu için aynı endpoint ve yükle ayrı bir test koşar, sonuçlar karşılaştırma raporunda giriş uzunluğuna göre çizilir. max_model_len'e sığmayan uzunluklar atlanır. Ek hedeflerle birlikte kullanılamaz.</div>
   </div>
   <div class="row" data-ds="custom">
     <div class="f"><label for="ds_custom">Yüklü veri setleri</label><select id="ds_custom"></select></div>
@@ -156,9 +165,9 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
       <div class="f full"><label for="ep_metrics">vLLM /metrics URL (opsiyonel; LiteLLM için sunucu tarafı prefill/decode/KV cache)</label><input type="text" id="ep_metrics" placeholder="http://vllm.llm.svc:8000/metrics"></div>
     </div>
     <div class="row">
-      <div class="f" data-ds="synthetic"><label for="in_std">Girdi std</label><input type="number" id="in_std" value="0" min="0"></div>
-      <div class="f" data-ds="synthetic"><label for="out_std">Çıktı std</label><input type="number" id="out_std" value="0" min="0"></div>
-      <div class="f" data-ds="synthetic"><label for="prefix">Ortak prefix token (prefix cache)</label><input type="number" id="prefix" value="0" min="0"></div>
+      <div class="f" data-ds="synthetic,multiturn"><label for="in_std">Girdi std</label><input type="number" id="in_std" value="0" min="0"></div>
+      <div class="f" data-ds="synthetic,multiturn"><label for="out_std">Çıktı std</label><input type="number" id="out_std" value="0" min="0"></div>
+      <div class="f" data-ds="synthetic,multiturn"><label for="prefix">Ortak prefix token (prefix cache)</label><input type="number" id="prefix" value="0" min="0"></div>
     </div>
     <div class="row">
       <div class="f"><label for="slo_ttft">SLO: TTFT (ms)</label><input type="number" id="slo_ttft" value="2000" min="0"></div>
@@ -247,7 +256,7 @@ async function api(path, opts, meta){
 const num = (id, d) => { const v = parseFloat($(id).value); return isFinite(v) ? v : d; };
 const fmt = (v, d = 0) => (v == null || !isFinite(v)) ? '–' : Number(v).toLocaleString('tr-TR', {maximumFractionDigits: d, minimumFractionDigits: d});
 const dt = s => s ? new Date(s).toLocaleString('tr-TR', {dateStyle:'short', timeStyle:'short'}) : '–';
-const STATUS = {running:'çalışıyor', queued:'sırada', done:'bitti', failed:'hata', stopped:'durduruldu'};
+const STATUS = {running:'çalışıyor', queued:'sırada', done:'bitti', failed:'hata', stopped:'durduruldu', skipped:'atlandı'};
 const badge = s => `<span class="badge ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
@@ -275,11 +284,12 @@ function vis(){
   const ep = $('ep_type').value, mode = radio(), ds = $('ds_type').value, grp = !!document.querySelector('#tgtRows .tgt');
   document.querySelectorAll('[data-ep],[data-mode],[data-ds],[data-grp]').forEach(el => {
     const d = el.dataset;
-    el.hidden = (d.ep && !d.ep.split(',').includes(ep)) || (d.mode && d.mode !== mode) || (d.ds && d.ds !== ds) || ('grp' in d && !grp);
+    el.hidden = (d.ep && !d.ep.split(',').includes(ep)) || (d.mode && d.mode !== mode) || (d.ds && !d.ds.split(',').includes(ds)) || ('grp' in d && !grp);
   });
   $('ep_hint').textContent = HINTS[ep];
   $('lv_lbl').textContent = mode === 'rate' ? 'Seviyeler: istek/s (virgülle, ondalık olabilir)' : 'Seviyeler: eşzamanlı istek (virgülle)';
-  $('out_lbl').textContent = ds === 'synthetic' ? 'Çıktı token' : 'Çıktı token (max_tokens üst sınırı)';
+  $('out_lbl').textContent = ds === 'multiturn' ? 'Çıktı token (tur başına)' : ds === 'synthetic' ? 'Çıktı token' : 'Çıktı token (max_tokens üst sınırı)';
+  $('in_lbl').textContent = ds === 'multiturn' ? 'Girdi token (tur başına yeni mesaj)' : 'Girdi token';
 }
 ['ep_type','ds_type','mode_c','mode_r'].forEach(id => $(id).addEventListener('change', vis));
 $('preset').onchange = e => { if (e.target.value) { [$('in_tok').value, $('out_tok').value] = e.target.value.split(','); } };
@@ -333,6 +343,7 @@ const tgtRows = () => [...document.querySelectorAll('#tgtRows .tgt')];
 function config(){
   const sh = shared(), name = $('name').value.trim(), model = $('model').value.trim(), rows = tgtRows();
   if (!rows.length) return {name, ...sh, ...target(mainEl, '', model, 'Hedef')};
+  if (sh.dataset.input_tokens_sweep) throw new Error('Giriş uzunluğu taraması ek hedeflerle birlikte kullanılamaz.');
   const targets = [target(mainEl, $('ep_tname').value.trim(), model, 'Hedef 1'),
     ...rows.map((r, i) => target(rowEl(r), rowEl(r)('tname').value.trim(), rowEl(r)('model').value.trim(), 'Hedef ' + (i + 2)))];
   return {name, ...sh, parallel: $('parallel').checked, targets};
@@ -348,7 +359,7 @@ function shared(){
     labels: labels(),
     dataset: {type: ds, custom_name: ds === 'custom' ? $('ds_custom').value : '',
       input_tokens: num('in_tok', 512), input_std: num('in_std', 0), output_tokens: num('out_tok', 256), output_std: num('out_std', 0),
-      shared_prefix_tokens: num('prefix', 0)},
+      shared_prefix_tokens: num('prefix', 0), ...sessionFields(ds)},
     load: {mode: rate ? 'rate' : 'concurrency', levels: rate ? levels : levels.map(Math.round),
       requests_per_stage: num('reqs', 100), max_concurrency: num('maxc', 256), burstiness: num('burst', 1),
       warmup: num('warmup', 4), timeout_s: num('timeout', 300)},
@@ -357,6 +368,13 @@ function shared(){
     prometheus: {enabled: $('prom_en').checked, url: $('prom_url').value.trim(), gpu_selector: $('prom_sel').value.trim()},
     local_gpu: $('local_gpu').checked
   };
+}
+// multiturn turns / think time, or the input-length sweep of a synthetic dataset
+function sessionFields(ds){
+  if (ds === 'multiturn') return {turns: num('turns', 4), think_time_ms: num('think', 0)};
+  const sw = ds === 'synthetic' ? $('in_sweep').value.split(/[,\s]+/).filter(Boolean).map(Number) : [];
+  if (sw.some(x => !Number.isInteger(x) || x < 1)) throw new Error('Giriş uzunluğu taraması pozitif tam sayılar olmalı (örn. 2048,8192,32768).');
+  return sw.length ? {input_tokens_sweep: sw} : {};
 }
 /* ---- extra targets ---- */
 const EPTYPES = '<option value="litellm">LiteLLM</option><option value="service">Kubernetes Service</option><option value="route">OpenShift Route</option><option value="pod">Pod</option><option value="url">Doğrudan URL</option>';
@@ -654,6 +672,7 @@ function fillForm(c){
   set('model', c.model || ''); set('ep_tname', '');
   set('ds_type', d.type || 'synthetic'); set('in_tok', d.input_tokens); set('in_std', d.input_std); set('out_tok', d.output_tokens);
   set('out_std', d.output_std); set('prefix', d.shared_prefix_tokens); $('preset').value = '';
+  set('turns', d.turns || 4); set('think', d.think_time_ms || 0); set('in_sweep', '');
   $(l.mode === 'rate' ? 'mode_r' : 'mode_c').checked = true;
   set('levels', (l.levels || []).join(',')); set('reqs', l.requests_per_stage); set('maxc', l.max_concurrency); set('burst', l.burstiness);
   set('warmup', l.warmup); set('timeout', l.timeout_s);

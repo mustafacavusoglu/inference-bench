@@ -30,6 +30,7 @@ Only one benchmark runs at a time. Parallel runs would distort each other's meas
 - [Custom report](#custom-report)
 - [Capacity plan, cost and CI gating](#capacity-plan-cost-and-ci-gating)
 - [Multi-target runs](#multi-target-runs)
+- [Multi-turn chat and input-length sweep](#multi-turn-chat-and-input-length-sweep)
 - [Server parameter sweep](#server-parameter-sweep)
 - [Endpoint types](#endpoint-types)
 - [Load and prompt settings](#load-and-prompt-settings)
@@ -183,6 +184,7 @@ One config file can measure several targets (models / endpoints). The shared set
 ./ibench run -f multi.json -o results/q1
 ```
 
+- To measure one endpoint at several input lengths, write `dataset.input_tokens_sweep` instead of `targets`; see [Multi-turn chat and input-length sweep](#multi-turn-chat-and-input-length-sweep).
 - A target may set `name`, `endpoint` (required), `model`, `slo`, `dataset`, `load` and `ignore_eos`. Any other field is an error. Objects are merged field by field: the Qwen target above keeps `slo.tpot_ms` from the shared config. Arrays (`load.levels`) are replaced. A shared `endpoint.headers` or `verify_tls` is added to every target.
 - At most 8 targets (the comparison report has 8 series colours). A target without a name becomes `hedef-N`. Target names must be unique.
 - `"parallel": false` (default): the targets run one after another. `"parallel": true`: all run at the same time, to see how targets on shared GPUs or behind one gateway affect each other and what the total capacity is. The client CPU and network are shared too; every run file gets a warning.
@@ -190,6 +192,33 @@ One config file can measure several targets (models / endpoints). The shared set
 - The report of a parallel group says "aynı anda koşuldu" (ran at the same time) in the subtitle and shows the total output tok/s of all targets at each load level (when the levels match).
 - Exit code: `0` only if all targets are `done`, `1` if a target failed or was stopped, `2` for an invalid config, `3` if a target is under the `-fail-under` limit (all targets `done`). Ctrl+C stops all targets; targets that did not start are saved as `stopped`.
 - `ibench serve`: `POST /api/runs` accepts the same config. Each target becomes its own stored run (id `<group>-1`, `<group>-2`, ...); waiting targets show as "sırada" (queued) in the history. No new test can start until the group is done; stopping any run of the group stops the whole group. `IBENCH_NAMESPACES` is checked for every target. The history shows the group name and a "Grubu karşılaştır" (compare group) link. The UI form can start a group too (next section).
+
+## Multi-turn chat and input-length sweep
+
+**Multi-turn chat** (`dataset.type: "multiturn"`, example: `multiturn.example.json`). Each worker runs whole sessions: turn k sends every earlier user message and the assistant reply **actually received**, then the new user message. This shows how TTFT grows with the history and how much the vLLM prefix cache helps.
+
+```json
+"dataset": { "type": "multiturn", "turns": 4, "think_time_ms": 2000, "input_tokens": 256, "output_tokens": 256 }
+```
+
+- `turns` (default 4, 1–50): turns per session. `think_time_ms` (default 0): user pause after a reply before the next turn. `input_tokens` / `output_tokens` (± `input_std` / `output_std`) are **per turn**: the size of each new user message and of each reply. `shared_prefix_tokens` puts a shared system message at the start of every session.
+- The cache-busting nonce is only in turn 1: sessions cannot reuse each other's prefix, but later turns can legitimately reuse their own session's history.
+- Concurrency mode: level = concurrent sessions. Rate mode: level = sessions started per second (later turns follow after the think time; `max_concurrency` caps open requests).
+- **Every turn counts as one request**: `requests`, `req_per_s`, goodput, the TTFT/TPOT distributions and `requests_per_stage` count turns (sessions = requests / turns, rounded up). A failed turn ends its session (the next turn would miss its history).
+- `stages[].by_turn[]`: per turn `turn`, `requests`, `ok`, `ttft` (p50/p95/...), `in_tokens_mean`. The report shows the chart "Tur bazında TTFT" (one line per load level) and the table "Tur bazında sonuçlar", which also has the stage's prefix cache hit rate (`stages[].server.prefix_hit_pct`, when vLLM /metrics is available).
+- The `max_model_len` warning uses the last turn: `shared_prefix_tokens + turns × (input_tokens + output_tokens)`.
+- The bundled ShareGPT subset has no multi-turn conversations; multiturn uses synthetic text.
+
+**Input-length sweep** (`dataset.input_tokens_sweep`, synthetic only). One run per input length with the same endpoint and load, so the length where the KV cache runs out (SLO capacity drops) becomes visible.
+
+```json
+"dataset": { "input_tokens_sweep": [2048, 8192, 32768], "output_tokens": 256 }
+```
+
+- The config expands to a multi-target run: one target per length (name "giriş 8192", the shared config with `dataset.input_tokens` replaced), measured one after the other from short to long. Outputs are those of a multi-target run: `<target>.json`, `summary.json` (`sweep: "input_tokens"`, `input_tokens` per target) and `comparison.html` in the `-o` directory. The run files have `group.sweep: "input_tokens"`.
+- The comparison report adds the chart "Giriş uzunluğu ↔ SLO kapasitesi / tok/s / TTFT p95" (input length on the x axis).
+- A length whose input + output does not fit `resolved.max_model_len` is **skipped** before any request (status `skipped`, warning `Giriş uzunluğu ... atlandı`); the other lengths still run and the exit code does not change. If every length is skipped, the exit code is `1`.
+- At most 8 lengths, no repeats. Not together with `targets`. In the UI: the "Giriş uzunluğu taraması" field (comma list) when the dataset is "Sentetik".
 
 ## Web UI: groups, history, custom report, import
 
@@ -333,6 +362,7 @@ For endpoints behind an API gateway, with tenant routing, a non-Bearer auth head
 - Synthetic: target input/output tokens ± std. An optional shared system-prompt prefix tests prefix caching. Lengths are calibrated against the server's `usage` token counts, so no tokenizer download is needed.
 - ShareGPT: a 3000-conversation subset embedded in the binary (the dataset vLLM bench uses).
 - Custom JSONL upload: one `{"prompt": "...", "max_tokens": 256}` or `{"messages": [...]}` per line.
+- Multi-turn chat (`multiturn`): sessions of synthetic text, turn k sends the whole history. See [Multi-turn chat and input-length sweep](#multi-turn-chat-and-input-length-sweep).
 
 `ignore_eos` + `min_tokens` fix the output length. If the endpoint rejects them, they are disabled automatically with a warning.
 
@@ -726,6 +756,7 @@ All are demo data from `ibench mock`.
 - `capacity.go`: capacity plan (replicas, GPUs, cost); `compare.go`: `ibench compare`, `-fail-under`, CSV export
 - `mock.go`: fake vLLM server
 - `multi.go`: multi-target runs (`targets`), `multi.example.json`: example config
+- `session.go`: multi-turn chat sessions (`dataset.type: "multiturn"`), `multiturn.example.json`: example config; `inputsweep.go`: input-length sweep (`dataset.input_tokens_sweep`)
 - `search.go`: SLO-driven capacity search (`load.search`), `search.example.json`: example config
 - `sweep.go`: server parameter sweep (`ibench sweep`), `sweep.example.json`: example config
 - `sweep_openshift.go`: sweep runtime `openshift` (patch + rollout + restore through the Kubernetes API)

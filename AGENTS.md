@@ -179,6 +179,23 @@ Rules for the config:
 - Target names must be different. A target without `name` gets the name `hedef-N`.
 - An object in a target is merged with the shared object field by field. Example: a target with `"slo": {"ttft_ms": 1500}` keeps `slo.tpot_ms` from the top level. A list, for example `load.levels`, is replaced.
 - A target with `load.search` replaces the shared `load.levels`, and a target with `load.levels` replaces the shared `load.search`. Each target searches independently.
+- To measure one endpoint at several input lengths, use `dataset.input_tokens_sweep` instead of `targets`. See [Multi-turn chat and input-length sweep](#multi-turn-chat-and-input-length-sweep).
+
+## Multi-turn chat and input-length sweep
+
+Multi-turn chat: use it when the user asks how a chat with a growing history behaves, or how much the prefix cache helps.
+
+1. Copy `multiturn.example.json` to `/tmp/config.json`.
+2. Set `dataset.turns` (turns per session), `dataset.think_time_ms` (pause of the user between turns) and `dataset.input_tokens` / `dataset.output_tokens`. These two are for one turn: the new user message and the reply of each turn. Ask the user for the values.
+3. Run it like a normal config. Each turn counts as one request in `requests`, goodput and `requests_per_stage`. A load level is the number of concurrent sessions (`concurrency`) or of new sessions per second (`rate`).
+4. Read `stages[].by_turn[]`: `turn`, `requests`, `ok`, `ttft` (`p50`, `p95`, ...), `in_tokens_mean`. Tell the user how `ttft.p95` changes from turn 1 to the last turn at each level, and `stages[].server.prefix_hit_pct` (if not `null`).
+
+Input-length sweep: use it when the user asks how the input length changes the capacity (KV cache limit).
+
+1. In a config without `targets`, set `dataset.input_tokens_sweep`, for example `[2048, 8192, 32768]`. Only with `dataset.type` `synthetic`. At most 8 values. Remove `dataset.input_tokens` or keep it: the sweep replaces it.
+2. Run it like a config with `targets` (see [Procedure: measure several targets](#procedure-measure-several-targets)): `-o` is a directory. Each length is one target with the name `giriş <n>`.
+3. A length where input + output tokens are more than `resolved.max_model_len` is not measured. Its status is `skipped` and its run file has the warning `Giriş uzunluğu <n> atlandı`. Tell the user which lengths were skipped. The exit code is `0` if all other lengths are `done`, and `1` if all lengths were skipped.
+4. Give the user the SLO capacity and the tok/s at the SLO for each length from `summary.json` (`targets[].input_tokens`). A large drop between two lengths shows the KV cache limit.
 
 ## Capacity search
 
@@ -250,8 +267,11 @@ The full example is `config.example.json`. Fields that you do not write keep the
 |---|---|---|
 | `name` | run id | Label in the report |
 | `model` | first model from `/v1/models` | Model name in each request |
-| `dataset.type` | `synthetic` | `synthetic` (random words of a set length), `sharegpt` (real conversations in the binary) or `custom` |
-| `dataset.input_tokens` | 512 | Prompt length for `synthetic` |
+| `dataset.type` | `synthetic` | `synthetic` (random words of a set length), `sharegpt` (real conversations in the binary), `custom` or `multiturn` (chat sessions of synthetic text, see [Multi-turn chat and input-length sweep](#multi-turn-chat-and-input-length-sweep)) |
+| `dataset.turns` | 4 | `multiturn` only: turns per session, 1 to 50 |
+| `dataset.think_time_ms` | 0 | `multiturn` only: pause in ms after a reply, before the next turn is sent |
+| `dataset.input_tokens_sweep` | none | List of input lengths. Makes one run for each length (a multi-target run). `synthetic` only, not together with `targets`. |
+| `dataset.input_tokens` | 512 | Prompt length for `synthetic`. For `multiturn`: length of the new user message of each turn. |
 | `dataset.output_tokens` | 256 | Output length. For `sharegpt` this is the maximum. |
 | `dataset.input_std`, `dataset.output_std` | 0 | Standard deviation of the lengths |
 | `load.mode` | `concurrency` | `concurrency` (constant number of open requests) or `rate` (requests per second) |
@@ -279,9 +299,9 @@ The run file is JSON. These are the fields that you need:
 
 | Field | Meaning |
 |---|---|
-| `status` | `done`, `failed` or `stopped`. In `ibench serve`, a target of a group that did not start yet has `queued`. |
+| `status` | `done`, `failed` or `stopped`. In `ibench serve`, a target of a group that did not start yet has `queued`. `skipped`: a length of an input-length sweep that does not fit `max_model_len`. |
 | `error` | Reason, when `status` is `failed` |
-| `group` | Only for a target of a config with `targets`: `id`, `name`, `parallel`, `targets` (all target names) |
+| `group` | Only for a target of a config with `targets`: `id`, `name`, `parallel`, `targets` (all target names). `sweep` is `input_tokens` when the targets came from `dataset.input_tokens_sweep`. |
 | `warnings` | List of warning texts (Turkish) |
 | `resolved.base_url`, `resolved.model` | The address and the model that `ibench` used |
 | `resolved.seed` | The random seed of the prompts |
@@ -302,6 +322,7 @@ The run file is JSON. These are the fields that you need:
 | `stages[].ttft`, `stages[].tpot`, `stages[].e2e` | Objects with `mean`, `min`, `max`, `p50`, `p90`, `p95`, `p99`. Unit: ms. These are `null` if all requests failed. In `rate` mode, TTFT and E2E start at the scheduled send time. Thus they include the wait in `stages[].client_queue`. |
 | `stages[].goodput_pct` | Percentage of requests in the SLO |
 | `stages[].error_samples` | The most frequent error texts with their counts |
+| `stages[].by_turn` | Only for `multiturn`: one object for each turn: `turn`, `requests`, `ok`, `ttft` (`mean`, `p50`, `p95`, ...), `in_tokens_mean`. Warmup requests are not in it. |
 
 ## Compare two runs
 
@@ -378,7 +399,8 @@ Most messages are Turkish. Find the message text in this table.
 | `özgün argümanlar geri yüklenemedi` | `sweep` with `runtime: openshift`: the original args are not restored | Tell the user at once. The original args are in the first log line of the sweep. |
 | `namespace ... izinli değil` | `serve` only: the namespace is not in `IBENCH_NAMESPACES` | Use a namespace from the list, or ask the administrator |
 | `Yetkisiz: IBENCH_TOKEN gerekli` | `serve` only: the API needs the token | Send `Authorization: Bearer <token>`, or open `/?token=<token>` once in the browser |
-| `max_model_len` in a warning | Input tokens + output tokens are more than the model limit | Decrease `dataset.input_tokens` or `dataset.output_tokens` |
+| `max_model_len` in a warning | Input tokens + output tokens are more than the model limit. For `multiturn`: `turns × (input_tokens + output_tokens)` of the last turn. | Decrease `dataset.input_tokens` or `dataset.output_tokens` (or `dataset.turns`) |
+| `Giriş uzunluğu ... atlandı` | Warning only. A length of `dataset.input_tokens_sweep` does not fit `max_model_len`. Its run has status `skipped`. | Tell the user. The other lengths are measured. |
 | `akış yarıda kesildi` | The response stream stopped before its end. A proxy timeout or a pod restart can cause this. | Check the gateway timeouts and the model pod |
 | `ignore_eos uygulanmadı` | The server stopped before `output_tokens` tokens, although `ignore_eos` is on | Tell the user. Set `"ignore_eos": false` if the server does not support it. |
 | `gpu_selector boş` | Warning only. The GPU numbers are for all GPUs of the cluster. | Set `prometheus.gpu_selector`, for example `exported_namespace="my-models"` |

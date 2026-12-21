@@ -65,6 +65,12 @@ type DatasetCfg struct {
 	OutputTokens       int     `json:"output_tokens"`
 	OutputStd          float64 `json:"output_std"`
 	SharedPrefixTokens int     `json:"shared_prefix_tokens"`
+
+	// multiturn (session.go): turns per session and the user pause between turns
+	Turns       int     `json:"turns,omitempty"`
+	ThinkTimeMs float64 `json:"think_time_ms,omitempty"`
+	// InputTokensSweep makes one run per input length (inputsweep.go); parseMulti removes it
+	InputTokensSweep []int `json:"input_tokens_sweep,omitempty"`
 }
 
 type LoadCfg struct {
@@ -131,6 +137,9 @@ func parseConfig(b []byte) (Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, fmt.Errorf("config JSON: %w", err)
 	}
+	if c.Dataset.Type == "multiturn" && c.Dataset.Turns == 0 {
+		c.Dataset.Turns = 4
+	}
 	if c.Load.Levels == nil && c.Load.Search == nil {
 		c.Load.Levels = []float64{1, 2, 4, 8, 16, 32, 64}
 	}
@@ -169,8 +178,8 @@ func (c Config) validate() error {
 		return errors.New("endpoint.scheme: http | https")
 	case len(c.Name) > 100:
 		return errors.New("name en fazla 100 karakter")
-	case !in(d.Type, "synthetic", "sharegpt", "custom"):
-		return errors.New("dataset.type: synthetic | sharegpt | custom")
+	case !in(d.Type, "synthetic", "sharegpt", "custom", "multiturn"):
+		return errors.New("dataset.type: synthetic | sharegpt | custom | multiturn")
 	case d.InputTokens < 1 || d.InputTokens > 1_000_000 || d.OutputTokens < 1 || d.OutputTokens > 131_072:
 		return errors.New("token sayıları aralık dışında")
 	case d.InputStd < 0 || d.OutputStd < 0 || d.SharedPrefixTokens < 0 || d.SharedPrefixTokens > 1_000_000:
@@ -207,6 +216,9 @@ func (c Config) validate() error {
 		return err
 	}
 	if err := validatePlan(c); err != nil {
+		return err
+	}
+	if err := validateSession(c); err != nil {
 		return err
 	}
 	for _, v := range l.Levels {
@@ -288,6 +300,7 @@ type Stage struct {
 	Client        *ClientStats `json:"client"`     // load generator health during this stage
 	NetworkMs     *float64     `json:"network_ms"` // client TTFT mean - server TTFT mean (>= 0); null without server TTFT
 	sendTTFT      float64      // mean TTFT counted from the real send (not the scheduled arrival)
+	ByTurn        []TurnStats  `json:"by_turn,omitempty"` // multiturn only: one entry per turn of the session
 }
 
 type TSPoint struct {
@@ -847,6 +860,8 @@ type Result struct {
 	In                 int       // -1 when the server sent no usage
 	Out                int
 	SawReasoning       bool
+	Turn               int    // turn of a multiturn session (1-based); 0 = not a session
+	Text               string // received content, kept only for a session turn (the next turn's history)
 }
 
 func ms(d time.Duration) float64 { return float64(d) / 1e6 }
@@ -1040,6 +1055,8 @@ type Message struct {
 type Req struct {
 	Messages  []Message
 	MaxTokens int
+	Turn      int   // multiturn: turn number (1-based); 0 = a single request
+	Later     []Req // multiturn, turn 1 only: the new user message and max_tokens of each later turn
 }
 
 type shareRow struct {
@@ -1148,6 +1165,8 @@ func (rn *Runner) Run(ctx context.Context) {
 		switch {
 		case err == nil:
 			rn.run.Status = "done"
+		case errors.Is(err, errSkipped):
+			rn.run.Status = "skipped" // the reason is in the warnings
 		case ctx.Err() != nil:
 			rn.run.Status = "stopped"
 		default:
@@ -1210,6 +1229,8 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 		Error json.RawMessage `json:"error"`
 	}
 	chunks, finished, usage := 0, false, false
+	r.Turn = rq.Turn
+	var text strings.Builder
 	for sc.Scan() {
 		line := sc.Bytes()
 		if !bytes.HasPrefix(line, []byte("data:")) {
@@ -1250,6 +1271,9 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 				r.FirstOut = now
 			}
 			r.SawReasoning = r.SawReasoning || thinking
+			if rq.Turn > 0 {
+				text.WriteString(d.Content)
+			}
 			r.Last = now
 			chunks++
 			rn.streamed.Add(1)
@@ -1271,6 +1295,7 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 	if r.Out == 0 {
 		r.Out = chunks
 	}
+	r.Text = text.String()
 	// With ignore_eos the server must produce exactly max_tokens; fewer means it stopped early
 	// (ignore_eos not applied, or aborted), so the request is not a valid sample of the load.
 	if ignoreEOS && usage && r.Out < rq.MaxTokens {
@@ -1345,9 +1370,11 @@ func (rn *Runner) buildPool(n int) ([]Req, error) {
 			osl := max(1, int(math.Round(rn.rnd.NormFloat64()*ds.OutputStd+float64(ds.OutputTokens))))
 			// the nonce words are part of the input length budget
 			msgs := append(append([]Message{}, prefix...), Message{"user", rn.words(max(1, rn.wordsFor(isl)-nonceWords))})
-			pool = append(pool, Req{rn.withNonce(msgs), osl})
+			pool = append(pool, Req{Messages: rn.withNonce(msgs), MaxTokens: osl})
 		}
 		return pool, nil
+	case "multiturn":
+		return rn.sessionPool(n), nil
 	case "sharegpt":
 		rows := sharegptRows()
 		if len(rows) == 0 {
@@ -1357,7 +1384,7 @@ func (rn *Runner) buildPool(n int) ([]Req, error) {
 		for i := 0; i < n; i++ {
 			r := rows[rn.draw(len(rows))]
 			mt := min(ds.OutputTokens, max(4, int(math.Round(float64(r.OutputWords)*tpw))))
-			pool = append(pool, Req{rn.withNonce([]Message{{"user", r.Prompt}}), mt})
+			pool = append(pool, Req{Messages: rn.withNonce([]Message{{"user", r.Prompt}}), MaxTokens: mt})
 		}
 		return pool, nil
 	}
@@ -1387,14 +1414,14 @@ func (rn *Runner) buildPool(n int) ([]Req, error) {
 		if mt <= 0 {
 			mt = ds.OutputTokens
 		}
-		items = append(items, Req{msgs, mt})
+		items = append(items, Req{Messages: msgs, MaxTokens: mt})
 	}
 	if len(items) == 0 {
 		return nil, errors.New("veri setinde geçerli satır yok")
 	}
 	for i := 0; i < n; i++ {
 		it := items[rn.draw(len(items))]
-		pool = append(pool, Req{rn.withNonce(it.Messages), it.MaxTokens})
+		pool = append(pool, Req{Messages: rn.withNonce(it.Messages), MaxTokens: it.MaxTokens})
 	}
 	return pool, nil
 }
@@ -1609,7 +1636,9 @@ func maxOf(xs []float64) float64 {
 
 // calibrate measures tokens/word with two tiny requests (no tokenizer download) and checks ignore_eos support.
 func (rn *Runner) calibrate(ctx context.Context) error {
-	mk := func(words, maxTok int) Req { return Req{[]Message{{"user", rn.words(words)}}, maxTok} }
+	mk := func(words, maxTok int) Req {
+		return Req{Messages: []Message{{"user", rn.words(words)}}, MaxTokens: maxTok}
+	}
 	r1 := rn.send(ctx, mk(100, 16), rn.ignoreEOS, time.Time{})
 	if !r1.OK && rn.ignoreEOS {
 		why := r1.Err
@@ -1692,7 +1721,7 @@ func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Res
 			}
 		}
 		reqs, spare = append(reqs, spare[0]), spare[1:]
-		rn.run.update(func() { rn.run.Progress.Of++ })
+		rn.run.update(func() { rn.run.Progress.Of += reqCount(reqs[len(reqs)-1:]) })
 		return true
 	}
 	var mu sync.Mutex
@@ -1721,9 +1750,10 @@ func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Res
 				}
 				warm := true
 				for rq := range jobs {
-					r := rn.send(ctx, rq, rn.ignoreEOS, time.Time{})
-					r.Warm, warm = warm, false
-					done(r)
+					rn.sendJob(ctx, rq, time.Time{}, warm, func(rq Req, _ time.Time) (Result, bool) {
+						return rn.send(ctx, rq, rn.ignoreEOS, time.Time{}), true
+					}, done)
+					warm = false
 				}
 			}(rn.estE2E * time.Duration(i) / time.Duration(nw))
 		}
@@ -1753,13 +1783,15 @@ func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Res
 			wg.Add(1)
 			go func(rq Req, arrival time.Time) {
 				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-				case <-ctx.Done():
-					return
-				}
-				defer func() { <-sem }()
-				done(rn.send(ctx, rq, rn.ignoreEOS, arrival))
+				rn.sendJob(ctx, rq, arrival, false, func(rq Req, arrival time.Time) (Result, bool) {
+					select {
+					case sem <- struct{}{}:
+					case <-ctx.Done():
+						return Result{}, false
+					}
+					defer func() { <-sem }()
+					return rn.send(ctx, rq, rn.ignoreEOS, arrival), true
+				}, done)
 			}(rq, next)
 			next = next.Add(time.Duration(gammaSample(rn.rnd, b, 1/(level*b)) * float64(time.Second)))
 		}
@@ -1821,13 +1853,12 @@ func (rn *Runner) execute(ctx context.Context) error {
 	}
 	res.ServerVersion, res.CacheConfig = serverInfo(ctx, rn.client, rn.root, rn.metricsURL, rn.auth)
 	rn.run.update(func() { rn.run.Resolved = res; rn.run.Progress = Progress{Phase: "kalibrasyon"} })
+	if err := rn.checkLength(maxLen); err != nil {
+		return err
+	}
 	rn.setupGPU(ctx)
 	if err := rn.calibrate(ctx); err != nil {
 		return err
-	}
-	ds := cfg.Dataset
-	if need := ds.InputTokens + ds.SharedPrefixTokens + ds.OutputTokens; maxLen != nil && ds.Type == "synthetic" && need > *maxLen {
-		rn.warn(fmt.Sprintf("Giriş+çıkış (%d) max_model_len (%d) değerini aşıyor; istekler reddedilebilir", need, *maxLen))
 	}
 
 	rn.t0 = time.Now()
@@ -1867,7 +1898,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 			return Stage{}, err
 		}
 		rn.run.update(func() {
-			rn.run.Progress = Progress{Phase: "ölçüm", Stage: len(windows) + 1, Total: total, Level: level, Of: n + first}
+			rn.run.Progress = Progress{Phase: "ölçüm", Stage: len(windows) + 1, Total: total, Level: level, Of: reqCount(reqs)}
 		})
 		warm := int(level) // ponytail: rate mode pre-opens ~2s of arrivals worth of connections; tune if bursts are larger
 		if load.Mode == "rate" {
@@ -1883,6 +1914,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 		}
 		m1 := rn.scrapeNow(ctx)
 		s := summarize(level, results, cfg.SLO)
+		s.ByTurn = byTurn(results)
 		s.TStart, s.TEnd = round(w0.Sub(rn.t0).Seconds(), 1), round(w1.Sub(rn.t0).Seconds(), 1)
 		windows = append(windows, [2]time.Time{w0, w1})
 		var cpuMean float64

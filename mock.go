@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"strings"
 	"sync"
@@ -23,10 +24,14 @@ type mockServer struct {
 	running, waiting int
 	kv               int
 	hist             map[string][2]float64 // name -> sum, count
+	// prefix cache: hash of a finished conversation (request messages + reply) -> its prompt tokens.
+	// A request whose messages before the last one are such a conversation skips that part of the prefill.
+	prefix              map[uint64]int
+	prefixQ, prefixHits float64
 }
 
 func newMock(model string, speed float64) *mockServer {
-	m := &mockServer{model: model, speed: speed, maxSeq: 32, kvCap: 60_000, hist: map[string][2]float64{}}
+	m := &mockServer{model: model, speed: speed, maxSeq: 32, kvCap: 60_000, hist: map[string][2]float64{}, prefix: map[uint64]int{}}
 	m.cond = sync.NewCond(&m.mu)
 	return m
 }
@@ -49,23 +54,38 @@ func (m *mockServer) handler() http.Handler {
 
 func (m *mockServer) chat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Messages  []struct{ Content string } `json:"messages"`
-		MaxTokens int                        `json:"max_tokens"`
-		IgnoreEOS bool                       `json:"ignore_eos"`
+		Messages  []struct{ Role, Content string } `json:"messages"`
+		MaxTokens int                              `json:"max_tokens"`
+		IgnoreEOS bool                             `json:"ignore_eos"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.MaxTokens < 1 {
 		http.Error(w, `{"error":"bad request"}`, 400)
 		return
 	}
 	words := 0
-	for _, msg := range body.Messages {
+	h := fnv.New64a()
+	var prev uint64 // hash of every message but the last
+	for i, msg := range body.Messages {
+		if i == len(body.Messages)-1 {
+			prev = h.Sum64()
+		}
 		words += len(strings.Fields(msg.Content))
+		fmt.Fprintf(h, "%s\x00%s\x01", msg.Role, msg.Content)
 	}
 	pTok := int(float64(words)*1.3) + 10
 	n := body.MaxTokens
 	if !body.IgnoreEOS {
 		n = max(1, n/2)
 	}
+	fmt.Fprintf(h, "assistant\x00%s\x01", strings.Repeat("tok ", n))
+	m.mu.Lock()
+	cached := 0
+	if len(body.Messages) > 1 {
+		cached = min(m.prefix[prev], pTok)
+	}
+	m.prefixQ += float64(pTok)
+	m.prefixHits += float64(cached)
+	m.mu.Unlock()
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 
@@ -93,7 +113,7 @@ func (m *mockServer) chat(w http.ResponseWriter, r *http.Request) {
 		m.mu.Unlock()
 		return time.Duration(m.speed * base * f * float64(time.Second))
 	}
-	time.Sleep(step(0.00005 * float64(pTok))) // prefill
+	time.Sleep(step(0.00005 * float64(pTok-cached))) // prefill of the part not in the prefix cache
 	tp := time.Now()
 	for i := 0; i < n; i++ {
 		if i > 0 {
@@ -107,6 +127,12 @@ func (m *mockServer) chat(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+	m.mu.Lock()                 // cache the conversation before the client can send its next turn
+	if len(m.prefix) > 50_000 { // ponytail: whole-cache reset instead of LRU; enough for a mock
+		clear(m.prefix)
+	}
+	m.prefix[h.Sum64()] = pTok
+	m.mu.Unlock()
 	fmt.Fprintf(w, `data: {"choices":[],"usage":{"prompt_tokens":%d,"completion_tokens":%d}}`+"\n\ndata: [DONE]\n\n", pTok, n)
 	te := time.Now()
 	m.mu.Lock()
@@ -125,6 +151,7 @@ func (m *mockServer) metrics(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprintf(w, "vllm:cache_config_info{block_size=\"16\",num_gpu_blocks=\"%d\",gpu_memory_utilization=\"0.9\",engine=\"0\"} 1\n", m.kvCap/16)
 	fmt.Fprintf(w, "vllm:num_requests_running%s %d\nvllm:num_requests_waiting%s %d\nvllm:kv_cache_usage_perc%s %g\n",
 		lab, m.running, lab, m.waiting, lab, float64(m.kv)/float64(m.kvCap))
+	fmt.Fprintf(w, "vllm:prefix_cache_queries_total%s %g\nvllm:prefix_cache_hits_total%s %g\n", lab, m.prefixQ, lab, m.prefixHits)
 	for name, h := range m.hist {
 		fmt.Fprintf(w, "vllm:%s_sum%s %g\nvllm:%s_count%s %g\n", name, lab, h[0], name, lab, h[1])
 	}

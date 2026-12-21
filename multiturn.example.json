@@ -1,0 +1,15 @@
+{
+  "name": "Sohbet 4 tur",
+  "endpoint": { "type": "service", "name": "llama-8b-predictor", "namespace": "models", "port": 80 },
+  "model": "",
+  "dataset": {
+    "type": "multiturn",
+    "turns": 4,
+    "think_time_ms": 2000,
+    "input_tokens": 256,
+    "output_tokens": 256,
+    "shared_prefix_tokens": 512
+  },
+  "load": { "mode": "concurrency", "levels": [1, 4, 16, 32, 64], "requests_per_stage": 200 },
+  "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+}

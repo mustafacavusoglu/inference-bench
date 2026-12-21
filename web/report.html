@@ -54,7 +54,7 @@ const f = (v, d = 0, u = "") => v == null || isNaN(v) ? "–" : Number(v).toLoca
 const G = v => String(parseFloat(Number(v).toPrecision(6)));            // python's :g
 const g = (s, ...path) => { for (const p of path) s = (s || {})[p]; return s; };
 const num = v => typeof v === "number" ? v : null;
-const unit = run => run.config.load.mode === "concurrency" ? "eşzamanlı istek" : "istek/s";
+const unit = run => { const what = run.config.dataset.type === "multiturn" ? "oturum" : "istek"; return run.config.load.mode === "concurrency" ? `eşzamanlı ${what}` : `${what}/s`; };
 const lvl = (run, l) => run.config.load.mode === "concurrency" ? `c=${G(l)}` : `${G(l)} istek/s`;
 // measured stages sorted by level (load.search runs them out of order); of a level measured twice the last one
 const stages = run => { const m = new Map(); (run.stages || []).forEach(s => { if (s.ttft) m.set(s.level, s); }); return [...m.values()].sort((a, b) => a.level - b.level); };
@@ -297,6 +297,7 @@ function singleCharts(run) {
   tr = ["p50", "p95", "p99"].map((p, i) => line(x, st.map(s => s.ttft[p]), `TTFT ${p}`, C[i]));
   if (hasTtfo) tr.push(line(x, st.map(s => g(s, "ttfo", "p95")), "TTFO p95", C[3], "dash"));
   out.push(chart("TTFT — ilk token'a kadar bekleme", tr, band(sloH(axes("ms"), slo.ttft_ms, `${G(slo.ttft_ms)} ms`, logAxis), run), {xlog: xl, ylog: true}));
+  if (st.some(s => (s.by_turn || []).length)) out.push(turnChart(run));
 
   tr = ["p50", "p95"].map((p, i) => line(x, st.map(s => g(s, "tpot", p)), `TPOT ${p}`, C[i]));
   tr.push(line(x, st.map(s => g(s, "itl", "p99")), "ITL p99", C[2], "dot"));
@@ -339,6 +340,37 @@ function singleCharts(run) {
     ecdf(run, 1, "TPOT dağılımı — isteklerin yüzde kaçı şu hızdan iyi aktı?", "ms / token", slo.tpot_ms, `${G(slo.tpot_ms)} ms`, 1),
     prefillScatter(run));
   return out.filter(Boolean);
+}
+
+// multiturn: TTFT p95 of each session turn, one line per load level
+function turnChart(run) {
+  const st = stages(run).filter(s => (s.by_turn || []).length), color = ordinal(st.length), slo = run.config.slo.ttft_ms;
+  const tr = st.map((s, i) => { const bt = s.by_turn.filter(t => t.ttft); return {...line(bt.map(t => t.turn), bt.map(t => t.ttft.p95), lvl(run, s.level), color[i]),
+    customdata: bt.map(t => t.in_tokens_mean), hovertemplate: "TTFT p95 %{y:,.0f} ms · giriş %{customdata:,.0f} token"}; });
+  return chart("Tur bazında TTFT — geçmiş uzadıkça ilk token gecikiyor mu? (p95)", tr,
+    sloH({xaxis: {title: {text: "Tur"}, dtick: 1}, yaxis: {title: {text: "ms"}}}, slo, `${G(slo)} ms`, false));
+}
+
+function turnTable(run) {
+  const rows = stages(run).flatMap(s => (s.by_turn || []).map((t, j) => `<tr><td>${j ? "" : esc(lvl(run, s.level))}</td><td>${t.turn}</td>` +
+    `<td>${t.ok}/${t.requests}</td><td>${f(t.in_tokens_mean)}</td><td>${f(g(t, "ttft", "p50"))}</td><td>${f(g(t, "ttft", "p95"))}</td>` +
+    `<td>${j ? "" : f(g(s, "server", "prefix_hit_pct"), 1, "%")}</td></tr>`));
+  if (!rows.length) return "";
+  return `<h2>Tur bazında sonuçlar</h2>` + table([`Yük (${unit(run)})`, "Tur", "Başarılı", "Giriş token ort.", "TTFT p50", "TTFT p95", "Önek önbelleği isabeti (aşama)"], rows) +
+    `<div class="sub">Her tur bir istek olarak sayılır. Tur k, önceki turların tüm mesajlarını ve alınan yanıtları gönderir; önbellek bozucu rastgele kelimeler yalnız 1. turda olduğu için sonraki turlar oturumun kendi önekini önbellekten kullanabilir. Önek isabeti vLLM /metrics sayaçlarından gelir.</div>`;
+}
+
+// input-length sweep: one point per run at its input length; where capacity and tok/s fall off, the KV cache is full
+function sweepChart(runs) {
+  const rs = [...runs].sort((a, b) => a.config.dataset.input_tokens - b.config.dataset.input_tokens), x = rs.map(r => r.config.dataset.input_tokens);
+  const rec = rs.map(recommend), low = rs.map(r => stages(r)[0]);
+  const tr = [line(x, rec.map(s => s ? s.level : 0), `SLO kapasitesi (${unit(rs[0])})`, C[0]),
+    {...line(x, rec.map(s => s ? s.out_tok_per_s : 0), "SLO'da çıkış tok/s", C[1]), yaxis: "y2"},
+    {...line(x, low.map(s => s ? s.ttft.p95 : null), "TTFT p95, en düşük yük (ms)", C[2]), yaxis: "y3"},
+    {...line(x, rec.map(s => s ? s.ttft.p95 : null), "TTFT p95, SLO noktası (ms)", C[2], "dot"), yaxis: "y3"}];
+  return chart("Giriş uzunluğu ↔ SLO kapasitesi / tok/s / TTFT p95", tr, {grid: {rows: 3, columns: 1, pattern: "coupled", roworder: "top to bottom"},
+    xaxis: {title: {text: "Giriş token"}}, yaxis: {title: {text: "kapasite"}}, yaxis2: {title: {text: "tok/s"}}, yaxis3: {title: {text: "ms"}}},
+    {height: 560, xlog: x, wide: true});
 }
 
 function timeline(run, label) {
@@ -460,8 +492,9 @@ function configBlock(run) {
     ["Endpoint", `${c.endpoint.type} → ${rs.base_url || ""}`], ["Model", rs.model || c.model], ["max_model_len", rs.max_model_len],
     ["vLLM metrics", rs.metrics_url || "yok"], ["GPU sayısı", rs.gpus || "yok"],
     ...(c.endpoint.headers && Object.keys(c.endpoint.headers).length ? [["Ek header'lar", Object.keys(c.endpoint.headers).sort().join(", ")]] : []),
-    ["Veri seti", ds.type + (ds.type === "synthetic"
-      ? ` · giriş ${ds.input_tokens}±${G(ds.input_std || 0)} / çıkış ${ds.output_tokens}±${G(ds.output_std || 0)} token` + (ds.shared_prefix_tokens ? ` · ortak önek ${ds.shared_prefix_tokens}` : "")
+    ["Veri seti", ds.type + (ds.type === "synthetic" || ds.type === "multiturn"
+      ? ` · giriş ${ds.input_tokens}±${G(ds.input_std || 0)} / çıkış ${ds.output_tokens}±${G(ds.output_std || 0)} token` + (ds.shared_prefix_tokens ? ` · ortak önek ${ds.shared_prefix_tokens}` : "") +
+        (ds.type === "multiturn" ? ` (tur başına) · ${ds.turns} tur · düşünme süresi ${G(ds.think_time_ms || 0)} ms` : "")
       : ` · max çıkış ${ds.output_tokens}`)],
     ["Yük", `${ld.mode} · ` + (ld.search ? `otomatik arama ${G(ld.search.min)}–${G(ld.search.max)}, en fazla ${ld.search.max_steps} adım` + (ld.search.confirm ? " + doğrulama" : "")
       : `seviyeler ${(ld.levels || []).map(G).join(", ")}`) + ` · seviye başına ${ld.requests_per_stage} istek` + (ld.min_duration_s ? ` · en az ${G(ld.min_duration_s)} s` : "") + (ld.mode === "rate" && ld.burstiness != null ? ` · burstiness ${G(ld.burstiness)}` : "")],
@@ -581,11 +614,12 @@ function render(runs) {
   if (VIEW && (VIEW.metrics.length || (VIEW.sections || []).length))
     return [VIEW.title || (runs.length > 1 ? "Model karşılaştırma" : runs[0].name), runs.map(r => esc(r.name)).join(", "), customReport(runs, VIEW.metrics, VIEW.sections)];
   if (runs.length > 1) {
-    const par = parallelGroup(runs);
-    const note = par ? `<div class="insights"><ul><li class="warn">Bu hedefler aynı anda ölçüldü: aynı GPU'ları veya gateway'i paylaşıyorlarsa sonuçlar birbirini etkiler. İstemcinin CPU'su ve ağı da paylaşıldı.</li></ul></div>` : "";
+    const par = parallelGroup(runs), sweep = runs.every(r => (r.group || {}).sweep === "input_tokens");
+    const note = (par ? `<div class="insights"><ul><li class="warn">Bu hedefler aynı anda ölçüldü: aynı GPU'ları veya gateway'i paylaşıyorlarsa sonuçlar birbirini etkiler. İstemcinin CPU'su ve ağı da paylaşıldı.</li></ul></div>` : "") +
+      (sweep ? `<div class="insights"><ul><li>Giriş uzunluğu taraması: aynı endpoint ve yük, yalnız giriş token sayısı değişti. SLO kapasitesinin birden düştüğü uzunluk, KV cache'in eşzamanlı istekleri taşıyamadığı noktayı gösterir.</li></ul></div>` : "");
     const body = `${note}<h2>Özet</h2>${compareTable(runs)}${par ? totalTable(runs) : ""}<h2>Ne anlama geliyor?</h2>` +
       runs.map(r => `<div class="insights"><ul><li>${insights(r)[0]}</li></ul></div>`).join("") +
-      `<h2>Karşılaştırma grafikleri</h2><div class="grid">${compareCharts(runs).join("")}</div><h2>Terimler</h2>${GLOSSARY}`;
+      `<h2>Karşılaştırma grafikleri</h2><div class="grid">${sweep ? sweepChart(runs) : ""}${compareCharts(runs).join("")}</div><h2>Terimler</h2>${GLOSSARY}`;
     const g = runs[0].group, same = g && runs.every(r => r.group && r.group.id === g.id);
     return [same && g.name ? g.name : "Model karşılaştırma", runs.map(r => esc(r.name)).join(", ") + (par ? " · aynı anda koşuldu" : ""), body];
   }
@@ -594,7 +628,7 @@ function render(runs) {
   const charts = stages(run).length ? singleCharts(run) : [], tl = timeline(run);
   if (charts.length % 2) charts[charts.length - 1] = charts[charts.length - 1].replace('class="card"', 'class="card wide"');   // no hole in the grid
   const body = `<div class="kpis">${tiles}</div><h2>Ne anlama geliyor?</h2><div class="insights"><ul>${insights(run).map(i => `<li>${i}</li>`).join("")}${warns}</ul></div>` +
-    `<h2>Grafikler</h2><div class="grid">${charts.join("")}${tl}</div><h2>Seviye bazında sonuçlar</h2>${stageTable(run)}` +
+    `<h2>Grafikler</h2><div class="grid">${charts.join("")}${tl}</div><h2>Seviye bazında sonuçlar</h2>${stageTable(run)}${turnTable(run)}` +
     `<h2>Test ayarları</h2>${configBlock(run)}<h2>Terimler</h2>${GLOSSARY}`;
   return [run.name, `${esc(rs.model || run.config.model)} · ${esc(rs.base_url || "")} · ${esc((run.created || "").slice(0, 16).replace("T", " "))}`, body];
 }

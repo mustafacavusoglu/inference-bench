@@ -19,8 +19,9 @@ import (
 type RunGroup struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name,omitempty"`
-	Parallel bool     `json:"parallel"` // the targets ran at the same time
-	Targets  []string `json:"targets"`  // names of all targets in the group
+	Parallel bool     `json:"parallel"`        // the targets ran at the same time
+	Targets  []string `json:"targets"`         // names of all targets in the group
+	Sweep    string   `json:"sweep,omitempty"` // "input_tokens": the targets came from dataset.input_tokens_sweep
 }
 
 type MultiConfig struct {
@@ -28,6 +29,7 @@ type MultiConfig struct {
 	Parallel bool
 	Targets  []Config // each is the shared config with the target's fields on top
 	Slugs    []string // unique, file-safe target names (<slug>.json)
+	Sweep    string   // "input_tokens" for dataset.input_tokens_sweep (inputsweep.go)
 }
 
 // targetKeys are the fields a target may set; everything else is shared.
@@ -45,7 +47,14 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 	if d.Decode(&shared) != nil {
 		return mc, false, nil // parseConfig reports the JSON error
 	}
+	sweep, err := inputSweepTargets(shared)
+	if err != nil {
+		return mc, true, err
+	}
 	raw, ok := shared["targets"]
+	if sweep != nil {
+		raw, ok, mc.Sweep = sweep, true, "input_tokens"
+	}
 	if !ok {
 		return mc, false, nil
 	}
@@ -134,7 +143,7 @@ const parallelWarning = "Bu test %d hedefle aynı anda koştu: istemcinin CPU'su
 // groupRunners makes one Runner per target (mk gives the id and save function) and marks each with the group.
 // In sequential mode every target but the first waits as "queued".
 func groupRunners(mc MultiConfig, gid string, mk func(i int, cfg Config) *Runner) []*Runner {
-	g := RunGroup{ID: gid, Name: mc.Name, Parallel: mc.Parallel}
+	g := RunGroup{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Sweep: mc.Sweep}
 	for _, c := range mc.Targets {
 		g.Targets = append(g.Targets, c.Name)
 	}
@@ -180,12 +189,13 @@ func runGroup(ctx context.Context, rns []*Runner, parallel bool) {
 
 type TargetResult struct {
 	Name    string `json:"name"`
-	Status  string `json:"status"` // done | failed | stopped
+	Status  string `json:"status"` // done | failed | stopped | skipped (input sweep: does not fit max_model_len)
 	Error   string `json:"error,omitempty"`
 	RunFile string `json:"run_file"`
 	Model   string `json:"model,omitempty"`
 	Errors  int    `json:"errors"` // failed requests over all load levels
 	Capacity
+	InputTokens int `json:"input_tokens,omitempty"` // input sweep only
 }
 
 type GroupSummary struct {
@@ -194,6 +204,7 @@ type GroupSummary struct {
 	Parallel bool           `json:"parallel"`
 	Created  string         `json:"created"`
 	Targets  []TargetResult `json:"targets"`
+	Sweep    string         `json:"sweep,omitempty"`
 }
 
 func targetResult(r *Run, file string) TargetResult {
@@ -206,6 +217,9 @@ func targetResult(r *Run, file string) TargetResult {
 	}
 	for _, s := range r.Stages {
 		t.Errors += s.Errors
+	}
+	if r.Group != nil && r.Group.Sweep == "input_tokens" {
+		t.InputTokens = r.Config.Dataset.InputTokens
 	}
 	return t
 }
