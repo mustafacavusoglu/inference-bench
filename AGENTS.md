@@ -196,7 +196,7 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `dataset.input_std`, `dataset.output_std` | 0 | Standard deviation of the lengths |
 | `load.mode` | `concurrency` | `concurrency` (constant number of open requests) or `rate` (requests per second) |
 | `load.levels` | `[1, 2, 4, 8, 16, 32, 64]` | Load levels, measured one after the other |
-| `load.requests_per_stage` | 100 | Requests for each load level |
+| `load.requests_per_stage` | 100 | Requests for each load level. In `concurrency` mode the level uses at least 4 × level requests, plus 1 warmup request for each concurrent request. |
 | `load.warmup` | 4 | Requests before the measurement. These are not in the result. |
 | `load.timeout_s` | 300 | Time limit for one request |
 | `ignore_eos` | `true` | Makes each output have exactly `output_tokens` tokens (vLLM). If the server refuses this parameter, `ibench` disables it and gives a warning. |
@@ -207,6 +207,7 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `endpoint.metrics_url` | `<endpoint>/metrics` | vLLM metrics URL |
 | `prometheus.enabled` | `true` | GPU data from the cluster Prometheus (DCGM). If not available, the result is a warning. |
 | `local_gpu` | `true` | GPU data from `nvidia-smi` on the machine that runs `ibench`. If not available, the result is a warning. |
+| `seed` | none (new seed for each run) | Random seed for the prompts. To send the same prompts again, copy `resolved.seed` of a run here. |
 
 ## Run file
 
@@ -218,12 +219,14 @@ The run file is JSON. These are the fields that you need:
 | `error` | Reason, when `status` is `failed` |
 | `warnings` | List of warning texts (Turkish) |
 | `resolved.base_url`, `resolved.model` | The address and the model that `ibench` used |
+| `resolved.seed` | The random seed of the prompts |
 | `config.slo.ttft_ms`, `config.slo.tpot_ms` | The SLO values of this run |
 | `stages[]` | One object for each load level, in the sequence of the run |
 | `stages[].level` | Load level |
-| `stages[].requests`, `stages[].ok`, `stages[].errors` | Request counts |
+| `stages[].requests`, `stages[].ok`, `stages[].errors` | Request counts. These do not include the warmup requests. |
+| `stages[].warmup_requests` | In `concurrency` mode: the first request of each concurrent request. These are not in the latency numbers. |
 | `stages[].out_tok_per_s` | Output tokens per second |
-| `stages[].ttft`, `stages[].tpot`, `stages[].e2e` | Objects with `mean`, `min`, `max`, `p50`, `p90`, `p95`, `p99`. Unit: ms. These are `null` if all requests failed. |
+| `stages[].ttft`, `stages[].tpot`, `stages[].e2e` | Objects with `mean`, `min`, `max`, `p50`, `p90`, `p95`, `p99`. Unit: ms. These are `null` if all requests failed. In `rate` mode, TTFT and E2E start at the scheduled send time. Thus they include the wait in `stages[].client_queue`. |
 | `stages[].goodput_pct` | Percentage of requests in the SLO |
 | `stages[].error_samples` | The most frequent error texts with their counts |
 
@@ -277,6 +280,10 @@ Most messages are Turkish. Find the message text in this table.
 | `uyarı: GPU telemetrisi` | Warning only. No GPU data is available. | Continue. The latency and throughput numbers are valid. |
 | `uyarı: vLLM /metrics okunamadı` | Warning only. No server metrics are available. | Continue. The report has no queue, prefill and KV cache data. |
 | `max_model_len` in a warning | Input tokens + output tokens are more than the model limit | Decrease `dataset.input_tokens` or `dataset.output_tokens` |
+| `akış yarıda kesildi` | The response stream stopped before its end. A proxy timeout or a pod restart can cause this. | Check the gateway timeouts and the model pod |
+| `ignore_eos uygulanmadı` | The server stopped before `output_tokens` tokens, although `ignore_eos` is on | Tell the user. Set `"ignore_eos": false` if the server does not support it. |
+| `gpu_selector boş` | Warning only. The GPU numbers are for all GPUs of the cluster. | Set `prometheus.gpu_selector`, for example `exported_namespace="my-models"` |
+| `birden çok pod'dan` | Warning only. The vLLM metrics do not agree with the requests. The server breakdown of that level is not in the result. | Set `endpoint.metrics_url` to the metrics of one pod |
 
 If a message is not in this table, show the full message to the user. Do not guess the cause.
 

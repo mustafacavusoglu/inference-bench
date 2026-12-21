@@ -191,6 +191,8 @@ API gateway, tenant ayrımı, özel auth header'ı (`X-Api-Key`, `api-key` gibi)
 - Eşzamanlılık taraması (closed loop): örneğin `1,2,4,…,64`.
 - İstek hızı taraması: Poisson veya gamma varışlar (`burstiness` ile), isteğe bağlı `max_concurrency` üst sınırı.
 - Warmup istekleri vardır. Her aşamadan önce istemci, eşzamanlı istek sayısı kadar bağlantıyı önceden açar; böylece TCP/TLS kurulumu TTFT'ye karışmaz.
+- Eşzamanlılık modunda her seviye için: işçiler aynı anda değil, bir istek süresine (önceki seviyenin E2E p50'si, ilk seviyede kalibrasyon tahmini) yayılarak başlar; her işçinin ilk isteği seviye ısınmasıdır ve istatistiklere girmez (`stages[].warmup_requests`). Ölçülen istek sayısı `max(requests_per_stage, 4 × seviye)`.
+- Her çalıştırma yeni bir rastgele tohumla (seed) başlar; değeri `resolved.seed`'e yazılır. Aynı istemleri tekrar göndermek için config'e `"seed": <değer>` yaz. Her isteğin kullanıcı mesajı rastgele birkaç kelimeyle (nonce) başlar, böylece vLLM prefix cache önceki çalıştırma veya seviyelerin istemlerini yeniden kullanamaz. `shared_prefix_tokens` öneki bilerek ortaktır ve nonce'tan önce gelir. ShareGPT ve özel veri setleri tekrarsız (karıştırılmış sırayla) kullanılır; satırlar bitince yeniden karıştırılır.
 - İstek başına timeout ayarlanabilir.
 
 **Prompt kaynağı**
@@ -206,17 +208,18 @@ API gateway, tenant ayrımı, özel auth header'ı (`X-Api-Key`, `api-key` gibi)
 **İstemci tarafı (seviye başına)**
 
 - TTFT, TTFO (reasoning modellerde ilk reasoning-dışı token), TPOT, ITL (chunk aralıklarının birleşik dağılımı), E2E: ortalama / p50 / p90 / p95 / p99.
-- Output, input ve toplam tok/s; steady-state output tok/s (yalnızca yük tam seviyedeyken olan pencere, ramp-up ve kuyruk hariç); requests/s.
+- Output, input ve toplam tok/s; steady-state output tok/s (ilk token akmaya başladıktan son ölçülen isteğin gönderilmesine kadar olan pencere; ramp-up ve kuyruk hariç); requests/s. Pencereye taşan ısınma isteklerinin token'ları da throughput'a sayılır.
 - Goodput: hem TTFT hem TPOT SLO'sunu karşılayan isteklerin yüzdesi.
-- İstek hızı modunda istemci tarafı kuyruk süresi (coordinated omission uyarısı).
+- İstek hızı modunda istemci tarafı kuyruk süresi (`client_queue`, max_concurrency yuvası beklenirken geçen süre). Coordinated omission olmasın diye TTFT, TTFO ve E2E bu modda planlanan varış anından sayılır; bu bekleme onlara dahildir. SLO, goodput ve öneri kullanıcının gördüğünü kullanır.
+- Akış `[DONE]` ya da bir `finish_reason` gelmeden kapanırsa istek hatadır ("akış yarıda kesildi"). `ignore_eos` açıkken sunucu `usage`'da `max_tokens`'tan az token bildirirse istek de hatadır ("ignore_eos uygulanmadı"). Kalibrasyon isteği bu yüzden başarısız olursa `ignore_eos` kapatılır ve uyarı verilir.
 
 **Sunucu tarafı (vLLM `/metrics`)**
 
-Her saniye scrape edilir, aşama sınırlarında counter farkları ayrıca tam olarak hesaplanır: queue / prefill / decode süresi, KV cache kullanımı, running/waiting istek sayısı, prefix cache hit oranı, preemption sayısı.
+Her saniye scrape edilir, aşama sınırlarında counter farkları ayrıca tam olarak hesaplanır: queue / prefill / decode süresi, KV cache kullanımı, running/waiting istek sayısı, prefix cache hit oranı, preemption sayısı (sunucu bu metriği vermiyorsa `null`). Bir seviyede `vllm:e2e_request_latency_seconds_count` farkı gönderilen istek sayısından %10'dan (en az 2 istek) fazla saparsa metrikler büyük olasılıkla birden çok pod'dan ya da başka trafikten geliyordur: uyarı verilir ve o seviyenin sunucu kırılımı atlanır.
 
 **GPU (DCGM exporter, OpenShift monitoring üzerinden)**
 
-thanos-querier'a ServiceAccount token'ı ile gidilir: utilization, bellek, güç, token/joule, GPU başına tok/s.
+thanos-querier'a ServiceAccount token'ı ile gidilir: utilization, bellek, güç, token/joule, GPU başına tok/s. DCGM örnekleri Prometheus'a gecikmeli ulaştığı için tüm seviyelerin GPU değerleri son seviyeden 45 sn sonra sorgulanır. `gpu_selector` boşsa ve 8'den fazla GPU serisi varsa sorgu kümenin tüm GPU'larını kapsar: uyarı verilir ve GPU başına tok/s hesaplanmaz.
 
 **GPU (yerel, `nvidia-smi`)**
 
@@ -225,7 +228,7 @@ Prometheus/DCGM yoksa (tek makine, docker/podman, WSL, dizüstü) `ibench`, çal
 **Zamanlama**
 
 - Monotonic clock kullanılır.
-- TTFT = isteğin gönderilmesi → ilk boş olmayan content/reasoning chunk'ı. Yalnızca role içeren ve usage chunk'ları sayılmaz.
+- TTFT = isteğin gönderilmesi (istek hızı modunda planlanan varış anı) → ilk boş olmayan content/reasoning chunk'ı. Yalnızca role içeren ve usage chunk'ları sayılmaz.
 - E2E son content chunk'ında biter.
 - Token sayıları sunucunun `usage` alanından alınır.
 

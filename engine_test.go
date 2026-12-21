@@ -42,7 +42,7 @@ func TestEndToEndMock(t *testing.T) {
 	srv := httptest.NewServer(newMock("mock-model", 1).handler())
 	defer srv.Close()
 	r := runAgainst(t, srv.URL, `{"endpoint":{"type":"url","url":"%s/v1"},
-		"dataset":{"input_tokens":400,"output_tokens":40},
+		"dataset":{"input_tokens":400,"output_tokens":24},
 		"load":{"levels":[1,8,64],"requests_per_stage":40,"warmup":2},
 		"slo":{"ttft_ms":300,"tpot_ms":15},"prometheus":{"enabled":false},"local_gpu":false}`)
 	if r.Resolved.Model != "mock-model" {
@@ -52,7 +52,7 @@ func TestEndToEndMock(t *testing.T) {
 		t.Fatal("calibration", c)
 	}
 	s1, s8, s64 := r.Stages[0], r.Stages[1], r.Stages[2]
-	if s1.OK != 40 || s1.OutTokensMean != 40 {
+	if s1.OK != 40 || s1.OutTokensMean != 24 {
 		t.Fatal("ignore_eos not honoured", s1.OK, s1.OutTokensMean)
 	}
 	if s1.InTokensMean < 350 || s1.InTokensMean > 450 {
@@ -63,6 +63,11 @@ func TestEndToEndMock(t *testing.T) {
 	}
 	if *s64.Server.QueueMs < 10 || *s64.Server.WaitingMax == 0 { // 64 > max_num_seqs 32
 		t.Fatal("expected server queueing at c=64", *s64.Server.QueueMs)
+	}
+	for _, s := range r.Stages { // the request-count check of /metrics must accept a single mock
+		if s.Server == nil || s.WarmupReqs != int(s.Level) {
+			t.Fatal("server breakdown dropped or warmup wrong", s.Level, s.WarmupReqs, r.Warnings)
+		}
 	}
 	if rec := recommend(r); rec == nil || rec.Level == 64 {
 		t.Fatal("recommendation", rec)
@@ -99,7 +104,7 @@ func TestTimingAccuracy(t *testing.T) {
 		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20}}\n\ndata: [DONE]\n\n")
 	}))
 	defer srv.Close()
-	r := runAgainst(t, srv.URL, `{"endpoint":{"type":"url","url":"%s"},"ignore_eos":false,
+	r := runAgainst(t, srv.URL, `{"endpoint":{"type":"url","url":"%s"},"ignore_eos":false,"dataset":{"output_tokens":20},
 		"load":{"levels":[64],"requests_per_stage":128,"warmup":0},"prometheus":{"enabled":false},"local_gpu":false}`)
 	s := r.Stages[0]
 	if s.TTFT.P99 > 215 || s.TTFT.P50 < 199 || s.ITL.P50 < 19 || s.ITL.P50 > 21.5 || s.TPOT.P99 > 22 {

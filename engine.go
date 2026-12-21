@@ -97,6 +97,8 @@ type Config struct {
 	Prometheus PromCfg    `json:"prometheus"`
 	// LocalGPU samples nvidia-smi on the machine running ibench when Prometheus/DCGM is not available.
 	LocalGPU bool `json:"local_gpu"`
+	// Seed fixes the random prompts and arrival times; 0 = a new seed per run (written to resolved.seed).
+	Seed int64 `json:"seed,omitempty"`
 }
 
 // parseConfig unmarshals over defaults, so omitted fields keep sensible values.
@@ -212,6 +214,7 @@ type ErrCount struct {
 type Stage struct {
 	Level         float64      `json:"level"`
 	Requests      int          `json:"requests"`
+	WarmupReqs    int          `json:"warmup_requests"` // first wave of a concurrency level: not in requests/latency, only its tokens in the window count for tok/s
 	OK            int          `json:"ok"`
 	Errors        int          `json:"errors"`
 	ErrorSamples  []ErrCount   `json:"error_samples"`
@@ -262,6 +265,7 @@ type Resolved struct {
 	Model       string  `json:"model"`
 	MaxModelLen *int    `json:"max_model_len"`
 	GPUs        *int    `json:"gpus,omitempty"`
+	Seed        int64   `json:"seed"` // put it in config.seed to send the same prompts again
 }
 
 type Calibration struct {
@@ -648,16 +652,24 @@ var (
 	mKV      = []string{"vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc"}
 )
 
+// counterDelta is b-a of a counter summed over label sets; nil when either scrape lacks it.
+func counterDelta(a, b map[string][]float64, names ...string) *float64 {
+	x, y := mget(a, sum, names...), mget(b, sum, names...)
+	if x == nil || y == nil {
+		return nil
+	}
+	return ptr(*y - *x)
+}
+
 func serverDelta(a, b map[string][]float64) *ServerStats {
 	if a == nil || b == nil {
 		return nil
 	}
 	delta := func(names ...string) float64 {
-		x, y := mget(a, sum, names...), mget(b, sum, names...)
-		if x == nil || y == nil {
-			return 0
+		if d := counterDelta(a, b, names...); d != nil {
+			return *d
 		}
-		return *y - *x
+		return 0
 	}
 	histMean := func(base string) *float64 {
 		if dc := delta(base + "_count"); dc > 0 {
@@ -677,7 +689,7 @@ func serverDelta(a, b map[string][]float64) *ServerStats {
 	} else if v := mget(b, mean, "vllm:gpu_prefix_cache_hit_rate"); v != nil {
 		s.PrefixHit = ptr(round(*v*100, 1))
 	}
-	s.Preemptions = ptr(delta("vllm:num_preemptions_total", "vllm:num_preemptions"))
+	s.Preemptions = counterDelta(a, b, "vllm:num_preemptions_total", "vllm:num_preemptions") // nil: server does not export it
 	return s
 }
 
@@ -702,7 +714,8 @@ func dist(xs []float64) *Dist {
 type Result struct {
 	OK                 bool
 	Err                string
-	Arrival            time.Time // scheduled send time (rate mode), else = Start
+	Warm               bool      // first wave of a concurrency level: only its tokens count (throughput)
+	Arrival            time.Time // scheduled send time (rate mode), else = Start; latencies count from here
 	Start, First, Last time.Time
 	FirstOut           time.Time // first non-reasoning token
 	ITL                []float64 // ms between content chunks
@@ -713,14 +726,31 @@ type Result struct {
 
 func ms(d time.Duration) float64 { return float64(d) / 1e6 }
 
+// tokensIn is the part of r's output streamed inside [lo, hi], spread evenly over [First, Last].
+func tokensIn(r Result, lo, hi time.Time) float64 {
+	if span := r.Last.Sub(r.First); span > 0 {
+		if a, b := maxT(r.First, lo), minT(r.Last, hi); b.After(a) {
+			return float64(r.Out) * float64(b.Sub(a)) / float64(span)
+		}
+		return 0
+	}
+	if !r.First.Before(lo) && !r.First.After(hi) {
+		return float64(r.Out)
+	}
+	return 0
+}
+
 func summarize(level float64, res []Result, slo SLO) Stage {
-	s := Stage{Level: level, Requests: len(res), ErrorSamples: []ErrCount{}, Samples: [][]any{}}
+	s := Stage{Level: level, ErrorSamples: []ErrCount{}, Samples: [][]any{}}
 	errs := map[string]int{}
 	var ok []Result
 	for _, r := range res {
-		if r.OK {
+		switch {
+		case r.Warm:
+			s.WarmupReqs++
+		case r.OK:
 			ok = append(ok, r)
-		} else {
+		default:
 			errs[r.Err]++
 		}
 	}
@@ -731,12 +761,21 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 	if len(s.ErrorSamples) > 5 {
 		s.ErrorSamples = s.ErrorSamples[:5]
 	}
-	s.OK, s.Errors = len(ok), len(res)-len(ok)
+	s.Requests = len(res) - s.WarmupReqs
+	s.OK, s.Errors = len(ok), s.Requests-len(ok)
 	if len(ok) == 0 {
 		return s
 	}
-	t0, t1, lastStart := res[0].Start, res[0].Last, res[0].Start
+	// measured window: first measured start → last measured end
+	t0, t1, lastStart := ok[0].Start, ok[0].Last, ok[0].Start
+	firstTok := ok[0].First
 	for _, r := range res {
+		if r.OK && r.First.Before(firstTok) {
+			firstTok = r.First
+		}
+		if r.Warm {
+			continue
+		}
 		if r.Start.Before(t0) {
 			t0 = r.Start
 		}
@@ -752,15 +791,32 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 		}
 	}
 	dur := t1.Sub(t0).Seconds()
-	var outTok, inTok, good float64
+	// Throughput counts every token streamed inside the window, also from warmup requests that overlap it
+	// (they keep the server busy while the measured ones run). The steady window [first token, last
+	// measured start] leaves out the start-up before any token arrives and the tail after the last send.
+	steadyLo := maxT(t0, firstTok)
+	var winOut, winIn, steadyTok float64
+	for _, r := range res {
+		if !r.OK {
+			continue
+		}
+		winOut += tokensIn(r, t0, t1)
+		steadyTok += tokensIn(r, steadyLo, lastStart)
+		if r.In >= 0 && !r.First.Before(t0) && !r.First.After(t1) { // prefill done by First
+			winIn += float64(r.In)
+		}
+	}
+	var outTok, inTok, nIn, good float64
 	var ttft, ttfo, tpot, itl, e2e, dec, queue []float64
-	var steadyTok float64
 	for _, r := range ok {
 		outTok += float64(r.Out)
 		if r.In >= 0 {
 			inTok += float64(r.In)
+			nIn++
 		}
-		ft, e := ms(r.First.Sub(r.Start)), ms(r.Last.Sub(r.Start))
+		// TTFT/E2E start at the scheduled arrival: in rate mode they include the wait for a
+		// max_concurrency slot (client_queue), as a real user would see it. Elsewhere Arrival = Start.
+		ft, e := ms(r.First.Sub(r.Arrival)), ms(r.Last.Sub(r.Arrival))
 		ttft, e2e, dec = append(ttft, ft), append(e2e, e), append(dec, e-ft)
 		itl = append(itl, r.ITL...)
 		var tp any
@@ -770,18 +826,13 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 			tp = round(v, 2)
 		}
 		if r.SawReasoning && !r.FirstOut.IsZero() {
-			ttfo = append(ttfo, ms(r.FirstOut.Sub(r.Start)))
+			ttfo = append(ttfo, ms(r.FirstOut.Sub(r.Arrival)))
 		}
 		if q := ms(r.Start.Sub(r.Arrival)); q > 0 {
 			queue = append(queue, q)
 		}
 		if ft <= slo.TTFTms && (r.Out <= 1 || ms(r.Last.Sub(r.First))/float64(r.Out-1) <= slo.TPOTms) {
 			good++
-		}
-		// tokens produced inside the steady window [t0, lastStart], spread evenly over [First, Last]
-		lo, hi := maxT(r.First, t0), minT(r.Last, lastStart)
-		if span := r.Last.Sub(r.First); span > 0 && hi.After(lo) {
-			steadyTok += float64(r.Out) * float64(hi.Sub(lo)) / float64(span)
 		}
 		if len(s.Samples) < 2000 { // ponytail: samples capped to keep run JSON small
 			var in any
@@ -794,12 +845,14 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 	n := float64(len(ok))
 	s.DurationS = round(dur, 2)
 	s.ReqPerS = round(n/dur, 3)
-	s.OutTokPerS = round(outTok/dur, 1)
-	s.InTokPerS = round(inTok/dur, 1)
-	s.TotalTokPerS = round((inTok+outTok)/dur, 1)
-	s.InTokensMean = round(inTok/n, 1)
+	s.OutTokPerS = round(winOut/dur, 1)
+	s.InTokPerS = round(winIn/dur, 1)
+	s.TotalTokPerS = round((winIn+winOut)/dur, 1)
+	if nIn > 0 {
+		s.InTokensMean = round(inTok/nIn, 1) // only requests whose usage reported the prompt
+	}
 	s.OutTokensMean = round(outTok/n, 1)
-	if w := lastStart.Sub(t0).Seconds(); w > 0 && w >= 0.25*dur {
+	if w := lastStart.Sub(steadyLo).Seconds(); w > 0 && w >= 0.25*dur {
 		s.SteadyOutTokS = ptr(round(steadyTok/w, 1))
 	}
 	s.TTFT, s.TTFO, s.TPOT, s.ITL, s.E2E, s.Decode = dist(ttft), dist(ttfo), dist(tpot), dist(itl), dist(e2e), dist(dec)
@@ -807,7 +860,7 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 	if s.TPOT != nil && s.TPOT.P50 > 0 {
 		s.UserTokPerS = ptr(round(1000/s.TPOT.P50, 1))
 	}
-	s.GoodputPct = round(good/float64(len(res))*100, 1)
+	s.GoodputPct = round(good/float64(s.Requests)*100, 1)
 	s.GoodputRPS = round(good/dur, 3)
 	return s
 }
@@ -908,6 +961,8 @@ type Runner struct {
 	model            string
 	ignoreEOS        bool
 	rnd              *rand.Rand
+	deck             []int         // dataset rows not yet used in the current shuffle
+	estE2E           time.Duration // expected request duration, spreads the worker starts of a level
 	vocab            []string
 	inflight         atomic.Int64
 	streamed         atomic.Int64 // content chunks received so far (≈ output tokens), for the live tok/s series
@@ -1006,6 +1061,7 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 				Reasoning        string          `json:"reasoning"`
 				ToolCalls        json.RawMessage `json:"tool_calls"`
 			} `json:"delta"`
+			FinishReason *string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *struct {
 			PromptTokens     int `json:"prompt_tokens"`
@@ -1013,7 +1069,7 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 		} `json:"usage"`
 		Error json.RawMessage `json:"error"`
 	}
-	chunks := 0
+	chunks, finished, usage := 0, false, false
 	for sc.Scan() {
 		line := sc.Bytes()
 		if !bytes.HasPrefix(line, []byte("data:")) {
@@ -1021,6 +1077,7 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 		}
 		payload := bytes.TrimSpace(line[5:])
 		if bytes.Equal(payload, []byte("[DONE]")) {
+			finished = true
 			break
 		}
 		now := time.Now()
@@ -1034,9 +1091,10 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 			return
 		}
 		if ch.Usage != nil {
-			r.In, r.Out = ch.Usage.PromptTokens, ch.Usage.CompletionTokens
+			r.In, r.Out, usage = ch.Usage.PromptTokens, ch.Usage.CompletionTokens, true
 		}
 		for _, c := range ch.Choices {
+			finished = finished || (c.FinishReason != nil && *c.FinishReason != "")
 			d := c.Delta
 			answer := d.Content != "" || (len(d.ToolCalls) > 0 && string(d.ToolCalls) != "null")
 			thinking := d.ReasoningContent != "" || d.Reasoning != ""
@@ -1061,12 +1119,23 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 		r.Err = shortErr(err)
 		return
 	}
+	// a stream that closes without [DONE] or a finish_reason was cut (proxy timeout, pod restart)
+	if !finished {
+		r.Err = "akış yarıda kesildi ([DONE] / finish_reason gelmedi)"
+		return
+	}
 	if r.First.IsZero() {
 		r.Err = "boş yanıt (token gelmedi)"
 		return
 	}
 	if r.Out == 0 {
 		r.Out = chunks
+	}
+	// With ignore_eos the server must produce exactly max_tokens; fewer means it stopped early
+	// (ignore_eos not applied, or aborted), so the request is not a valid sample of the load.
+	if ignoreEOS && usage && r.Out < rq.MaxTokens {
+		r.Err = fmt.Sprintf("ignore_eos uygulanmadı: %d yerine %d token üretildi", rq.MaxTokens, r.Out)
+		return
 	}
 	r.OK = true
 	return
@@ -1096,6 +1165,32 @@ func (rn *Runner) words(n int) string {
 	return strings.Join(w, " ")
 }
 
+const nonceWords = 4
+
+// withNonce copies msgs and starts the first user message with random words, so no two requests (in this
+// run, another level or an earlier run) share a first KV block and vLLM's prefix cache cannot skip their
+// prefill. Messages before it (the shared_prefix_tokens system prompt) stay shared on purpose.
+func (rn *Runner) withNonce(msgs []Message) []Message {
+	out := append([]Message(nil), msgs...)
+	for i, m := range out {
+		if c, ok := m.Content.(string); ok && m.Role == "user" {
+			out[i].Content = rn.words(nonceWords) + "\n" + c
+			break
+		}
+	}
+	return out
+}
+
+// draw returns the next index of a shuffled deck of n items: no repeats until all n are used, then a new shuffle.
+func (rn *Runner) draw(n int) int {
+	if len(rn.deck) == 0 {
+		rn.deck = rn.rnd.Perm(n)
+	}
+	i := rn.deck[0]
+	rn.deck = rn.deck[1:]
+	return i
+}
+
 func (rn *Runner) buildPool(n int) ([]Req, error) {
 	ds := rn.cfg.Dataset
 	pool := make([]Req, 0, n)
@@ -1108,8 +1203,9 @@ func (rn *Runner) buildPool(n int) ([]Req, error) {
 		for i := 0; i < n; i++ {
 			isl := max(1, int(math.Round(rn.rnd.NormFloat64()*ds.InputStd+float64(ds.InputTokens))))
 			osl := max(1, int(math.Round(rn.rnd.NormFloat64()*ds.OutputStd+float64(ds.OutputTokens))))
-			msgs := append(append([]Message{}, prefix...), Message{"user", rn.words(rn.wordsFor(isl))})
-			pool = append(pool, Req{msgs, osl})
+			// the nonce words are part of the input length budget
+			msgs := append(append([]Message{}, prefix...), Message{"user", rn.words(max(1, rn.wordsFor(isl)-nonceWords))})
+			pool = append(pool, Req{rn.withNonce(msgs), osl})
 		}
 		return pool, nil
 	case "sharegpt":
@@ -1119,9 +1215,9 @@ func (rn *Runner) buildPool(n int) ([]Req, error) {
 		}
 		tpw := rn.run.Calibration.TokensPerWord
 		for i := 0; i < n; i++ {
-			r := rows[rn.rnd.Intn(len(rows))]
+			r := rows[rn.draw(len(rows))]
 			mt := min(ds.OutputTokens, max(4, int(math.Round(float64(r.OutputWords)*tpw))))
-			pool = append(pool, Req{[]Message{{"user", r.Prompt}}, mt})
+			pool = append(pool, Req{rn.withNonce([]Message{{"user", r.Prompt}}), mt})
 		}
 		return pool, nil
 	}
@@ -1157,7 +1253,8 @@ func (rn *Runner) buildPool(n int) ([]Req, error) {
 		return nil, errors.New("veri setinde geçerli satır yok")
 	}
 	for i := 0; i < n; i++ {
-		pool = append(pool, items[rn.rnd.Intn(len(items))])
+		it := items[rn.draw(len(items))]
+		pool = append(pool, Req{rn.withNonce(it.Messages), it.MaxTokens})
 	}
 	return pool, nil
 }
@@ -1278,7 +1375,12 @@ func (rn *Runner) setupPrometheus(ctx context.Context) string {
 	if len(res[0].Value) == 2 {
 		if s, ok := res[0].Value[1].(string); ok {
 			n, _ := strconv.ParseFloat(s, 64)
-			rn.run.update(func() { rn.run.Resolved.GPUs = ptr(int(n)) })
+			if p.GPUSelector == "" && n > 8 { // most likely every GPU of the cluster, not the model's
+				rn.warn(fmt.Sprintf("gpu_selector boş: GPU metrikleri kümedeki %d GPU'nun hepsinden geliyor, yalnız bu modelinkilerden değil; "+
+					"GPU başına tok/s hesaplanmadı. prometheus.gpu_selector girin (ör. exported_namespace=\"model-ns\")", int(n)))
+			} else {
+				rn.run.update(func() { rn.run.Resolved.GPUs = ptr(int(n)) })
+			}
 		}
 	}
 	return ""
@@ -1361,16 +1463,18 @@ func (rn *Runner) calibrate(ctx context.Context) error {
 	mk := func(words, maxTok int) Req { return Req{[]Message{{"user", rn.words(words)}}, maxTok} }
 	r1 := rn.send(ctx, mk(100, 16), rn.ignoreEOS, time.Time{})
 	if !r1.OK && rn.ignoreEOS {
+		why := r1.Err
 		if r1 = rn.send(ctx, mk(100, 16), false, time.Time{}); r1.OK {
 			rn.ignoreEOS = false
-			rn.warn("Endpoint ignore_eos/min_tokens parametrelerini reddetti; çıkış uzunlukları modele bağlı olacak")
+			rn.warn("Endpoint ignore_eos/min_tokens parametrelerini reddetti ya da uygulamadı (" + why + "); çıkış uzunlukları modele bağlı olacak")
 		}
 	}
 	if !r1.OK {
 		return fmt.Errorf("ilk istek başarısız: %s", r1.Err)
 	}
-	if rn.ignoreEOS && r1.In >= 0 && r1.Out != 16 {
-		rn.warn(fmt.Sprintf("ignore_eos etkisiz görünüyor (16 yerine %d token üretildi)", r1.Out))
+	if r1.Out > 1 { // single-user estimate of one full request, until a level has measured it under load
+		tpot := r1.Last.Sub(r1.First) / time.Duration(r1.Out-1)
+		rn.estE2E = r1.First.Sub(r1.Start) + tpot*time.Duration(rn.cfg.Dataset.OutputTokens-1)
 	}
 	r2 := rn.send(ctx, mk(600, 1), false, time.Time{})
 	cal := &Calibration{TokensPerWord: 1.3}
@@ -1432,15 +1536,27 @@ func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Res
 	}
 	var wg sync.WaitGroup
 	if rn.cfg.Load.Mode == "concurrency" {
+		// Workers start spread evenly over one expected request duration, not all at once: a common start
+		// makes lockstep waves (all prefills together and, with ignore_eos, all finishing together) that
+		// last the whole level. Each worker's first request is the level's warmup (Warm): it carries the
+		// start-up ramp, so only its tokens inside the measured window count (throughput), not its latency.
 		jobs := make(chan Req)
-		for i := 0; i < int(level); i++ {
+		nw := int(level)
+		for i := 0; i < nw; i++ {
 			wg.Add(1)
-			go func() {
+			go func(delay time.Duration) {
 				defer wg.Done()
-				for rq := range jobs {
-					done(rn.send(ctx, rq, rn.ignoreEOS, time.Time{}))
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
 				}
-			}()
+				warm := true
+				for rq := range jobs {
+					r := rn.send(ctx, rq, rn.ignoreEOS, time.Time{})
+					r.Warm, warm = warm, false
+					done(r)
+				}
+			}(rn.estE2E * time.Duration(i) / time.Duration(nw))
 		}
 	feed:
 		for _, rq := range reqs {
@@ -1484,7 +1600,11 @@ func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Res
 
 func (rn *Runner) execute(ctx context.Context) error {
 	cfg, load := rn.cfg, rn.cfg.Load
-	rn.rnd = rand.New(rand.NewSource(0))
+	seed := cfg.Seed
+	if seed == 0 {
+		seed = time.Now().UnixNano()
+	}
+	rn.rnd = rand.New(rand.NewSource(seed))
 	rn.vocab = vocabulary()
 	rn.ignoreEOS = cfg.IgnoreEOS
 	var err error
@@ -1507,7 +1627,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 	if rn.model == "" {
 		return errors.New("model adı yok ve /v1/models boş döndü")
 	}
-	res := &Resolved{BaseURL: rn.root, Model: rn.model, MaxModelLen: maxLen}
+	res := &Resolved{BaseURL: rn.root, Model: rn.model, MaxModelLen: maxLen, Seed: seed}
 	if rn.metricsURL != "" {
 		if _, ok := rn.scrapeNow(ctx)["vllm:num_requests_running"]; ok {
 			res.MetricsURL = ptr(rn.metricsURL)
@@ -1544,20 +1664,22 @@ func (rn *Runner) execute(ctx context.Context) error {
 		}
 		wg.Wait()
 	}
+	var windows [][2]time.Time // each level's [start, end], for the delayed Prometheus query
 	for i, level := range load.Levels {
+		n, first := load.RequestsPerStage, 0
 		if load.Mode == "concurrency" {
 			level = math.Max(1, math.Round(level))
+			// one unmeasured warmup request per worker (its first), and at least 4 measured requests per
+			// worker so the start-up and the drain at the end are a small part of the level (runtime
+			// ≈ (n/level + 1) request durations, so high levels stay short)
+			n, first = max(n, int(level)*4), int(level)
 		}
-		n := load.RequestsPerStage
-		if load.Mode == "concurrency" {
-			n = max(n, int(level)*2)
-		}
-		reqs, err := rn.buildPool(n)
+		reqs, err := rn.buildPool(n + first)
 		if err != nil {
 			return err
 		}
 		rn.run.update(func() {
-			rn.run.Progress = Progress{Phase: "ölçüm", Stage: i + 1, Total: len(load.Levels), Level: level, Of: n}
+			rn.run.Progress = Progress{Phase: "ölçüm", Stage: i + 1, Total: len(load.Levels), Level: level, Of: n + first}
 		})
 		warm := int(level) // ponytail: rate mode pre-opens ~2s of arrivals worth of connections; tune if bursts are larger
 		if load.Mode == "rate" {
@@ -1574,7 +1696,22 @@ func (rn *Runner) execute(ctx context.Context) error {
 		m1 := rn.scrapeNow(ctx)
 		s := summarize(level, results, cfg.SLO)
 		s.TStart, s.TEnd = round(w0.Sub(rn.t0).Seconds(), 1), round(w1.Sub(rn.t0).Seconds(), 1)
-		if s.Server = serverDelta(m0, m1); s.Server != nil {
+		windows = append(windows, [2]time.Time{w0, w1})
+		if s.E2E != nil {
+			rn.estE2E = time.Duration(s.E2E.P50 * float64(time.Millisecond))
+		}
+		s.Server = serverDelta(m0, m1)
+		// /metrics behind a multi-replica Service answers from a random pod, and a shared server has other
+		// traffic: then the counters do not match what ibench sent and the breakdown would be wrong.
+		if d := counterDelta(m0, m1, "vllm:e2e_request_latency_seconds_count"); s.Server != nil && d != nil {
+			if sent := float64(len(results)); *d < 0 || math.Abs(*d-sent) > math.Max(0.1*sent, 2) {
+				rn.warn(fmt.Sprintf("Seviye %g: vLLM /metrics %.0f biten istek saydı, ibench %d istek gönderdi; metrikler büyük olasılıkla "+
+					"birden çok pod'dan geliyor ya da başka trafik içeriyor. Bu seviyenin sunucu kırılımı atlandı "+
+					"(endpoint.metrics_url'i tek bir pod'a yöneltin)", level, *d, len(results)))
+				s.Server = nil
+			}
+		}
+		if s.Server != nil {
 			rn.run.update(func() {
 				var kv, wait, runn []float64
 				for _, p := range rn.run.Timeseries {
@@ -1602,13 +1739,29 @@ func (rn *Runner) execute(ctx context.Context) error {
 				}
 			})
 		}
-		if rn.prom != nil {
-			s.GPU = rn.gpuStage(ctx, w0, w1)
-		} else if rn.smi != nil {
+		if rn.smi != nil {
 			s.GPU = rn.smiStage(w0, w1)
 		}
 		rn.run.update(func() { rn.run.Stages = append(rn.run.Stages, s) })
 		rn.save(rn.run)
+	}
+	if rn.prom != nil {
+		// A DCGM sample reaches Prometheus one exporter interval (default 30 s) plus one scrape interval
+		// late, so a window queried right at its end misses its newest part. Wait once, then query all levels.
+		const promLag = 45 * time.Second
+		rn.run.update(func() { rn.run.Progress.Phase = "GPU metrikleri bekleniyor" })
+		select {
+		case <-time.After(time.Until(windows[len(windows)-1][1].Add(promLag))):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		for i, w := range windows {
+			if rn.prom == nil { // gpuStage turned Prometheus off after an error (and warned)
+				break
+			}
+			g := rn.gpuStage(ctx, w[0], w[1])
+			rn.run.update(func() { rn.run.Stages[i].GPU = g })
+		}
 	}
 	rn.run.update(func() { rn.run.Progress.Phase = "bitti" })
 	return nil
