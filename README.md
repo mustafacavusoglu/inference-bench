@@ -93,7 +93,7 @@ Dikkat edilecekler:
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web arayüzü + API. `DATA_DIR` ortam değişkeni de çalışır. Çalıştırmalar data dizininde JSON olarak saklanır (OpenShift'te PVC). |
 | `ibench run -f config.json [-o run.json] [-html report.html] [-fail-under N]` | Arayüzsüz çalıştırma (CI veya OpenShift Job). Seviye başına özet tablo basar; config'te `plan` varsa altına kapasite planını da yazar. `-fail-under N`: SLO içi kapasite seviyesi N'in altındaysa çıkış kodu 3. |
 | `ibench run -f multi.json [-o outdir]` | Config'te `targets` varsa: her hedef için bir run (sırayla ya da `"parallel": true` ile aynı anda), `summary.json` + `comparison.html`. Bkz. [Çok hedefli ölçüm](#çok-hedefli-ölçüm). |
-| `ibench sweep -f sweep.json [-o outdir]` | Sunucuyu podman/docker ile her bayrak varyantı için başlat, her birini ölç, `comparison.html` + `summary.json` yaz. Bkz. [Sunucu parametre sweep'i](#sunucu-parametre-sweepi). |
+| `ibench sweep -f sweep.json [-o outdir]` | Sunucuyu podman/docker ile her bayrak varyantı için başlat (ya da OpenShift InferenceService/Deployment argümanlarını yamala), her birini ölç, `comparison.html` + `summary.json` yaz. Bkz. [Sunucu parametre sweep'i](#sunucu-parametre-sweepi). |
 | `ibench report [-o report.html] run1.json [run2.json ...]` | Tek rapor; birden fazla dosya verirsen karşılaştırma raporu. `-o` yoksa stdout'a yazar (`> report.html` da olur). |
 | `ibench report -f report.json > report.html` | Özel rapor: hangi run dosyaları ve hangi metrikler. Bkz. [Özel rapor](#özel-rapor). |
 | `ibench report -metrics` | `report.json` içinde kullanılabilen metrik adlarını listeler. |
@@ -104,6 +104,8 @@ Dikkat edilecekler:
 | `ibench help` (`-h`, `--help`) | Kullanım özeti, çıkış kodu 0. |
 
 `ibench run` çıkış kodları: `0` bitti, `1` ölçüm başarısız/durduruldu veya sonuç dosyası (`-o`, `-html`) yazılamadı, `2` config eksik/geçersiz ya da çıktı dosyası baştan yazılamıyor (hiç istek gönderilmez), `3` ölçüm tamam ama `-fail-under` kapısı geçilemedi (çok hedefli config'te herhangi bir hedef eşiğin altındaysa). Öncelik: `1` ve `2`, `3`'ten önce gelir.
+
+`-o` dosya adındaki `{id}` yeni bir run id'si olur (`20261222-011700-ab12`): `-o /data/runs/nightly-{id}.json` her zamanlanmış çalıştırmada yeni bir dosya yazar ve dosya adı `ibench serve`'ün listelediği run id'sidir.
 
 ## Özel rapor
 
@@ -127,7 +129,11 @@ Raporu özelleştirmek için run dosyalarını ve görmek istediğin metrikleri 
 
 - `runs`: 1–8 run dosyası. Düz dosya adı ya da `{"file", "name"}`; `name` rapordaki etiketi değiştirir. Göreli yollar `report.json`'ın klasörüne göredir.
 - `metrics`: her metrik için yüke göre bir grafik (her model bir çizgi) ve seviye bazında tabloda bir sütun. TTFT/TPOT yüzdeliklerinde SLO çizgisi çizilir, p95 SLO'yu aşarsa tabloda kırmızı görünür. Boş bırakırsan standart rapor/karşılaştırma çıkar (yalnız başlık ve etiketler değişir).
-- Bilinmeyen alan, bilinmeyen ya da tekrarlanan metrik hata verir (çıkış kodu 2).
+- `sections`: özel raporun hangi bölümleri hangi sırayla göstereceği: `summary`, `charts`, `table`, `insights`, `timeline`, `kpis` (örneğin `["kpis", "insights", "charts", "timeline"]` tek run için KPI kutularını, yorumları ve zaman çizelgesini geri getirir). Yazılmazsa `summary`, `charts`, `table`.
+- Hiçbir testin hiçbir seviyesinde olmayan metrik (örneğin vLLM `/metrics` erişilemediyse `server.*`, Prometheus yoksa `gpu.*`) üstte bir uyarı kutusunda listelenir ve grafiği çizilmez.
+- Bilinmeyen alan, bilinmeyen ya da tekrarlanan metrik veya bölüm hata verir (çıkış kodu 2).
+- Testlerin SLO'ları farklıysa karşılaştırma ve özel rapor grafikleri her testin kendi SLO çizgisini kendi renginde çizer.
+- Her tablonun "CSV indir" (UTF-8 BOM'lu) ve "Markdown kopyala" düğmeleri var. Tarayıcıda, ağsız çalışır; yazdırırken gizlenir.
 
 ## Kapasite planı, maliyet ve CI kapısı
 
@@ -226,6 +232,31 @@ cp sweep.example.json sweep.json     # server.model_path'i ayarla (modelin host'
 - Başlamayan varyant (bellek yetmedi, port dolu, zaman aşımı) konteyner log sonuyla kaydedilir ve sweep devam eder. Ctrl+C sweep'i durdurur ve konteyneri siler.
 - GPU'yu ya da portu tutan çalışan sunucuyu önce durdur. Sweep her başlangıçtan önce aynı `name`'li artık konteyneri siler.
 - `ibench` GPU'nun bulunduğu makinede çalışmalı; böylece raporda yerel GPU telemetrisi de çalışır.
+- `matrix` içindeki JSON boolean bir anahtardır: `{"--enable-prefix-caching": [true, false]}` → `--enable-prefix-caching` ve bayraksız bir varyant (bayrak `base_args`'tan da çıkarılır). vLLM bazı anahtarları varsayılan olarak açar (V1'de prefix caching); `server` içinde `"negate_false": true` ile `false`, `--no-enable-prefix-caching` olur. Elle yazılan varyant `"unset": ["--bayrak"]` ile `base_args`'tan bayrak çıkarabilir.
+- Varyanttaki bayrak `base_args`'taki aynı bayrağın yerine geçer (`--bayrak=değer`, `--no-bayrak` ya da `_` ile yazılmışsa da).
+- Çıkış kodu: `0` yalnız tüm varyantlar `done` ise; `1` bir varyant başarısız olduysa ya da durdurulduysa (OpenShift'te özgün argümanlar geri yüklenemediyse de); `2` geçersiz config.
+
+### OpenShift runtime
+
+`"runtime": "openshift"` ile sweep konteyner başlatmaz. Var olan bir InferenceService ya da Deployment'taki vLLM konteynerinin argümanlarını her varyant için yamalar, rollout'u bekler, `bench` içindeki endpoint'i ölçer ve sonunda özgün argümanları geri koyar (başarısız varyant, zaman aşımı ya da Ctrl+C sonrasında da).
+
+```json
+{
+  "server": { "runtime": "openshift", "kind": "InferenceService", "name": "qwen", "namespace": "models",
+              "ready_timeout_s": 900 },
+  "matrix": { "--max-num-seqs": [64, 128], "--enable-prefix-caching": [true, false] },
+  "bench": { "endpoint": { "type": "service", "name": "qwen-predictor", "namespace": "models", "port": 80 },
+             "load": { "levels": [1, 16, 64] } }
+}
+```
+
+- `kind`: `InferenceService` ya da `Deployment`. `container`: vLLM konteyneri. Varsayılan: InferenceService için `spec.predictor.model.args` (olağan ServingRuntime kurulumu) ya da `spec.predictor.containers` içindeki `kserve-container`; Deployment için tek konteyner (birden çoksa adını yaz).
+- Argümanlar ServiceAccount token'ıyla Kubernetes API üzerinden JSON patch ile değişir (yalnız pod içinde). Patch önce konteyner adını doğrular, böylece başka bir konteyneri asla değiştirmez. `base_args` ve varyant argümanları kurulu argümanlardaki aynı bayrakların yerine geçer; diğer bayraklar kalır.
+- Hazır olma: Deployment'ta yeni generation gözlenmiş, tüm replikalar güncel ve erişilebilir olmalı (`ProgressDeadlineExceeded` olursa hemen başarısız). InferenceService'te yeni generation'ın `Ready` koşulu `True` olmalı. Bekleme `ready_timeout_s` ile sınırlı.
+- `bench.endpoint` zorunlu; `server.model_name` isteğe bağlı (varsayılan `bench.model` ya da `/v1/models`'taki ilk model). `IBENCH_API_KEY` ve header'lardaki `${VAR}`, `ibench run`'daki gibi çalışır.
+- Özgün argümanlar başta log'a yazılır. Süreç sona gelmeden öldürülürse (SIGKILL, node kaybı) onları elle geri koy.
+- Yetki: o tek kaynakta get + patch. Varsayılan RBAC'ta YOK; admin [`openshift/rbac-sweep.yaml`](openshift/rbac-sweep.yaml) dosyasını model namespace'inde uygular (tek kaynak için `resourceNames`) ve iş bitince siler. Sweep'i `inference-bench` namespace'inde o ServiceAccount ile bir Job olarak çalıştır.
+- Her varyant modeli yeniden başlatır: canlı bir modelde kesinti süresini planla.
 
 ## Endpoint tipleri
 
@@ -405,7 +436,7 @@ Araç OpenShift'te OAuth arkasında, tek replika olarak çalışır. Aşağıdak
 |---|---|
 | `openshift/kustomization.yaml` | namespace `inference-bench`, aşağıdaki kaynakları toplar |
 | `serviceaccount.yaml` | OAuth redirect annotation'lı ServiceAccount |
-| `rbac.yaml` | `inference-bench-resolver` ClusterRole (pods, services, routes için get/list) + ClusterRoleBinding; `cluster-monitoring-view` bağlantısı; oauth-proxy için `system:auth-delegator` |
+| `rbac.yaml` | `inference-bench-resolver` ClusterRole (pods, services, routes, KServe inferenceservices için get/list; yalnız okuma) + ClusterRoleBinding; `cluster-monitoring-view` bağlantısı; oauth-proxy için `system:auth-delegator` |
 | `pvc.yaml` | 2Gi, RWO. Run geçmişi burada durur |
 | `build.yaml` | ImageStream + BuildConfig (Binary source, Docker strategy) |
 | `deployment.yaml` | `ibench serve` (8080) + oauth-proxy sidecar (8443); `Recreate`, 1 replika |
@@ -414,6 +445,10 @@ Araç OpenShift'te OAuth arkasında, tek replika olarak çalışır. Aşağıdak
 | `networkpolicy.yaml` | Sadece 8443 erişilebilir; kimlik doğrulaması olmayan 8080 pod'un içinde kalır |
 | `job-run.yaml` | İsteğe bağlı, kustomization'da değil: ConfigMap + `ibench run` Job'u (aşağıda 9. bölüm) |
 | `demo-mock.yaml` | İsteğe bağlı: `ibench mock` çalıştıran Deployment + Service `ibench-mock` (port 8000), aynı imaj |
+| `cronjob-run.yaml` | İsteğe bağlı: her gece `ibench run` CronJob'u (10. bölüm) |
+| `tekton-task.yaml` | İsteğe bağlı: pipeline'lar için Tekton Task `ibench-run` (10. bölüm) |
+| `servicemonitor.yaml` | İsteğe bağlı örnek: `GET /metrics` için ServiceMonitor + okuyucu ServiceAccount (11. bölüm) |
+| `rbac-sweep.yaml` | İsteğe bağlı, model namespace'i başına: `runtime: openshift` ile `ibench sweep` için InferenceService/Deployment üzerinde get + patch |
 
 `Dockerfile` çok aşamalı: ubi9 go-toolset ile derleme, ubi9 ubi-micro ile çalışma. İmaj yaklaşık 40 MB, root olmayan rastgele UID ile çalışır. `ENTRYPOINT ibench`, `CMD serve`.
 
@@ -490,6 +525,7 @@ Arayüzde endpoint tipi `Service`, name `ibench-mock`, namespace `inference-benc
 
 - **OpenShift AI / KServe vLLM ServingRuntime:** Service adı genelde `<isvc-adı>-predictor`. RawDeployment'ta port 80'dir; emin olmak için `oc get svc -n <ns>`. Alternatif olarak Route tipini kullanıp Route adını yaz.
 - **Token korumalı endpoint:** token'ı "API key" alanına yapıştır. `oc create token <sa> -n <ns>` veya modelin token secret'ı işe yarar.
+- **Kümeden seç:** formdaki "Kümeden seç" düğmesi formdaki namespace'te (boşsa `IBENCH_NAMESPACES`'teki her namespace'te) InferenceService'leri (ad, URL, hazır mı) ve model sunucusuna benzeyen Service ve Route'ları (ad, label, annotation ya da port adında `vllm`, `predictor`, `openai`, `kserve`, `llm`, `model`, `serving` geçenler) listeler. Seçince endpoint alanları dolar. API: `GET /api/discover?namespace=<ns>`. Yalnız pod içinde çalışır (ServiceAccount token); bir tür için yetki yoksa uyarı verir.
 - **LiteLLM:** tip `litellm`; url, model adı ve key'i gir. LiteLLM üzerinden sunucu metrikleri gelmez; almak için "metrics URL" alanına `http://<vllm-svc>.<ns>.svc.cluster.local:<port>/metrics` yaz.
 
 ### 8. GPU telemetrisi
@@ -507,7 +543,7 @@ Arayüzde endpoint tipi `Service`, name `ibench-mock`, namespace `inference-benc
 |---|---|
 | `IBENCH_BEHIND_PROXY=1` | `deployment.yaml`'da ayarlı. Testin sahibi `X-Forwarded-User` header'ından (oauth-proxy `--pass-user-headers`) alınır ve geçmiş listesinde görünür. Testi yalnızca sahibi veya `IBENCH_ADMINS` içindeki bir kullanıcı durdurabilir/silebilir. Sahibi olmayan testi (lokal kullanım) herkes değiştirebilir. Bu yalnızca Service ve NetworkPolicy sadece proxy portunu (8443) açtığı için güvenlidir; 8080'i dışarı açma. |
 | `IBENCH_ADMINS=a,b` | Her testi durdurup silebilen kullanıcılar. |
-| `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoint'leri yalnızca bu namespace'lerde (arayüz ve API). Boş = her namespace (eski davranış). Düz `url` sınırlanmaz. |
+| `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoint'leri yalnızca bu namespace'lerde (arayüz ve API). Boş = her namespace (eski davranış). Düz `url` sınırlanmaz. "Kümeden seç"i (`/api/discover`) de sınırlar. |
 | `IBENCH_TOKEN=...` | OpenShift dışında: her `/api` isteği `Authorization: Bearer <token>` ister. Tarayıcıda bir kez `/?token=<token>` aç (veya arayüz sorunca gir); cookie'de saklanır. |
 
 `serve`, loopback dışı bir adreste `IBENCH_TOKEN` ve `IBENCH_BEHIND_PROXY` olmadan dinlerse uyarı yazar. Bağlantı-yerel adreslere (bulut metadata `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`) istek `serve` ve `run` için her zaman reddedilir.
@@ -533,6 +569,28 @@ Manifestte bilerek şunlar var:
 Tekrar çalıştırmak için: `oc delete job ibench-run && oc apply -f openshift/job-run.yaml` (sonuç dosyasının üzerine yazılır). Eski sonucu saklamak için Job adını ve `-o` dosya adını değiştir.
 
 Service/Route/Pod adı çözümlemesi için ServiceAccount'un `inference-bench-resolver` yetkisi olması gerekir; manifestteki `serviceAccountName` bunu sağlar. PVC `ReadWriteOnce` olduğu için Job pod'u serve pod'uyla aynı node'da çalışmalıdır; değilse pod `Pending` kalır, gerekirse ayrı PVC kullan.
+
+### 10. Gece çalıştırmaları ve pipeline (isteğe bağlı)
+
+- [`openshift/cronjob-run.yaml`](openshift/cronjob-run.yaml): ConfigMap + CronJob (her gece 01:17, `concurrencyPolicy: Forbid`, `backoffLimit: 0`). Çıktı `/data/runs/nightly-{id}.json`, böylece her gece arayüzde ayrı bir run olur. Hemen bir tane başlat: `oc create job --from=cronjob/ibench-nightly ibench-nightly-manual`.
+- [`openshift/tekton-task.yaml`](openshift/tekton-task.yaml): `config` (config.json) ve `output` (run dosyası + rapor) workspace'li Task `ibench-run`. TaskRun, `ibench run`'ın çıkış koduyla başarısız olur: `0` bitti, `1` başarısız, `2` geçersiz config, `3` SLO kapasitesi `fail-under` parametresinin altında. İkinci Task `ibench-compare`, `ibench compare base.json new.json` çalıştırır ve baseline'a göre gerilemede `3` koduyla başarısız olur.
+- Kontrol: `oc apply --dry-run=client -f openshift/cronjob-run.yaml` (Tekton Task'ın dry-run'ı için kümede Tekton CRD'leri gerekir).
+
+### 11. Prometheus metrikleri (isteğe bağlı)
+
+`ibench serve`, (ad, model) başına en yeni biten run'ı `GET /metrics` üzerinde verir (Prometheus metin formatı):
+
+| Gauge | Değer |
+|---|---|
+| `ibench_slo_capacity_level` | SLO içindeki en yüksek yük seviyesi (0 = yok) |
+| `ibench_out_tok_per_s_at_slo` | O seviyedeki çıkış tok/s (0 = yok) |
+| `ibench_peak_out_tok_per_s` | En yüksek çıkış tok/s |
+| `ibench_ttft_p95_ms_at_slo` | O seviyedeki TTFT p95 (hiçbir seviye SLO içinde değilse yok) |
+| `ibench_run_timestamp_seconds` | Run'ın bitiş zamanı |
+
+Label'lar: `run` (id), `name`, `model` ve run etiketleri (`config.labels`; `a-z A-Z 0-9 _` dışındaki karakterler `_` olur, çakışan ada `label_` öneki gelir). Ad + model başına tek seri, kardinaliteyi sınırlı tutar.
+
+Erişim: API gibi. `IBENCH_TOKEN` varsa `Authorization: Bearer <IBENCH_TOKEN>` gönder; yoksa (ve oauth-proxy de yoksa) token gerekmez. OpenShift'te Prometheus, oauth-proxy (8443) üzerinden bir ServiceAccount token'ıyla çeker: oauth-proxy'ye `--openshift-delegate-urls={"/metrics":{"namespace":"inference-bench","resource":"services","verb":"get"}}` ekle (`deployment.yaml`'da yorum satırı olarak duruyor) ve örnek [`openshift/servicemonitor.yaml`](openshift/servicemonitor.yaml) dosyasını uygula (user workload monitoring açık olmalı). Örnek alarm: `ibench_slo_capacity_level{name="nightly"} < 16`.
 
 ### En az yetki
 
@@ -653,6 +711,9 @@ Hepsi `ibench mock` demo verisidir.
 - `multi.go`: çok hedefli ölçüm (`targets`), `multi.example.json`: örnek config
 - `search.go`: otomatik kapasite araması (`load.search`), `search.example.json`: örnek config
 - `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config
+- `sweep_openshift.go`: sweep runtime `openshift` (Kubernetes API ile patch + rollout + geri yükleme)
+- `discovery.go`: "Kümeden seç" için model keşfi (`/api/discover`)
+- `exporter.go`: `ibench serve`'ün Prometheus `/metrics` çıktısı
 - `gpu_local.go`: yerel `nvidia-smi` GPU telemetrisi
 - `nethealth.go`: ağ ölçümü ve istemci sağlığı (CPU, bayt, zamanlayıcı gecikmesi)
 - `provenance.go`: etiketler, istemci bilgisi, vLLM sürümü ve cache ayarı

@@ -31,10 +31,9 @@ import (
 	"time"
 )
 
-const (
-	kubeAPI = "https://kubernetes.default.svc"
-	thanos  = "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
-)
+const thanos = "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+
+var kubeAPI = "https://kubernetes.default.svc" // var so tests can use a fake API server
 
 var saDir = "/var/run/secrets/kubernetes.io/serviceaccount" // var so tests can use a fake token
 
@@ -412,26 +411,38 @@ func caClient(caFile string, timeout time.Duration) *http.Client {
 }
 
 func kubeGet(ctx context.Context, path string, out any) error {
+	return kubeDo(ctx, "GET", path, "", nil, out)
+}
+
+// kubeDo calls the in-cluster API server with the ServiceAccount token (never another host).
+func kubeDo(ctx context.Context, method, path, contentType string, body []byte, out any) error {
 	tok := saToken()
 	if tok == "" {
 		return errors.New("küme dışında çalışıyor: pod/route adı çözülemez, URL girin")
 	}
-	req, _ := http.NewRequestWithContext(ctx, "GET", kubeAPI+path, nil)
+	req, _ := http.NewRequestWithContext(ctx, method, kubeAPI+path, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+tok)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	resp, err := caClient(saDir+"/ca.crt", 10*time.Second).Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
-	case 200:
+	case 200, 201:
+		if out == nil {
+			return nil
+		}
 		return json.NewDecoder(resp.Body).Decode(out)
 	case 403:
 		return fmt.Errorf("yetki yok (%s): ServiceAccount RBAC ayarını kontrol edin", path)
 	case 404:
 		return fmt.Errorf("bulunamadı: %s", path)
 	}
-	return fmt.Errorf("kubernetes API HTTP %d (%s)", resp.StatusCode, path)
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return fmt.Errorf("kubernetes API HTTP %d (%s): %s", resp.StatusCode, path, strings.TrimSpace(string(msg)))
 }
 
 var trailingV1 = regexp.MustCompile(`/(v1/?)?$`)

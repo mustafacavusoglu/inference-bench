@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -99,7 +100,11 @@ type reportSpec struct {
 	Runs    []specRun `json:"runs"`
 	Metrics []string  `json:"metrics"`
 	Plan    *PlanCfg  `json:"plan,omitempty"` // capacity plan for the report (capacity.go); overrides config.plan of the runs
+	// Sections: render order of the custom report (reportSections); empty = summary, charts, table.
+	Sections []string `json:"sections"`
 }
+
+var reportSections = []string{"summary", "charts", "table", "insights", "timeline", "kpis"}
 
 // specRun is "run.json" or {"file": "run.json", "name": "label in the report"}.
 type specRun struct {
@@ -182,10 +187,11 @@ func buildReportView(sp reportSpec, label string, load func(file string) ([]byte
 		return nil, nil, fmt.Errorf("%s: runs 1–%d dosya olmalı (%d verildi)", label, maxReportRuns, len(sp.Runs))
 	}
 	v := struct {
-		Title   string      `json:"title"`
-		Names   []string    `json:"names"`
-		Metrics []metricDef `json:"metrics"`
-		Plan    *PlanCfg    `json:"plan,omitempty"`
+		Title    string      `json:"title"`
+		Names    []string    `json:"names"`
+		Metrics  []metricDef `json:"metrics"`
+		Plan     *PlanCfg    `json:"plan,omitempty"`
+		Sections []string    `json:"sections,omitempty"`
 	}{Title: sp.Title, Metrics: []metricDef{}, Plan: sp.Plan}
 	if err := validatePlanCfg(sp.Plan); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", label, err)
@@ -213,6 +219,17 @@ func buildReportView(sp reportSpec, label string, load func(file string) ([]byte
 		seen[k] = true
 		v.Metrics = append(v.Metrics, m)
 	}
+	seenSec := map[string]bool{}
+	for _, k := range sp.Sections {
+		if !slices.Contains(reportSections, k) {
+			return nil, nil, fmt.Errorf("%s: bilinmeyen bölüm %q (geçerli: %s)", label, k, strings.Join(reportSections, ", "))
+		}
+		if seenSec[k] {
+			return nil, nil, fmt.Errorf("%s: bölüm iki kez yazılmış: %q", label, k)
+		}
+		seenSec[k] = true
+	}
+	v.Sections = sp.Sections
 	view, err = json.Marshal(v)
 	return runs, view, err
 }

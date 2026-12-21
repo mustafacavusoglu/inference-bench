@@ -137,7 +137,7 @@ func compareRuns(w io.Writer, base, cur *Run, maxDrop float64) (failed bool) {
 	}
 	tw.Flush()
 	if failed {
-		fmt.Fprintf(w, "\nSONUÇ: gerileme var, SLO kapasitesi veya SLO'daki tok/s %%%g'den fazla düştü.\n", maxDrop)
+		fmt.Fprintf(w, "\nSONUÇ: gerileme var, SLO kapasitesi veya SLO'daki tok/s izin verilen düşüşü (%%%g) aştı.\n", maxDrop)
 	} else {
 		fmt.Fprintf(w, "\nSONUÇ: gerileme yok (eşik %%%g).\n", maxDrop)
 	}

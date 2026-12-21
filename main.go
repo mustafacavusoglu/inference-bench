@@ -53,7 +53,8 @@ const usage = `ibench — Inference Bench
   ibench run    -f multi.json [-o outdir]                 config with "targets": one run per target (in order, or
                                                           all at once with "parallel": true), writes <target>.json,
                                                           summary.json and comparison.html into outdir
-  ibench sweep  -f sweep.json [-o outdir]                 start the server in podman/docker once per flag variant,
+  ibench sweep  -f sweep.json [-o outdir]                 start the server in podman/docker once per flag variant (or patch
+                                                          an OpenShift InferenceService/Deployment, "runtime": "openshift"),
                                                           benchmark each, write comparison.html + summary.json
   ibench report run.json [run2.json ...] > report.html    one run, or a comparison
   ibench report -f report.json > report.html              custom report: chosen run files and metrics
@@ -68,6 +69,8 @@ const usage = `ibench — Inference Bench
 API key for "run": "endpoint.api_key" in the config or IBENCH_API_KEY env.
 Bearer token for a custom "prometheus.url" in "run": IBENCH_PROM_TOKEN env.
 "serve" env: IBENCH_TOKEN (API needs this bearer token), IBENCH_NAMESPACES, IBENCH_BEHIND_PROXY, IBENCH_ADMINS.
+"serve" also exposes GET /metrics (Prometheus) and GET /api/discover?namespace=X (in-cluster model list).
+"{id}" in the -o file name of "run" becomes a new run id: -o /data/runs/nightly-{id}.json.
 Extra headers for "run": "endpoint.headers": {"X-Name": "value"}; ${VAR} in a value is read from the env.
 `
 
@@ -149,7 +152,18 @@ func sweepCLI(cfgPath, out string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	sum, err := runSweep(ctx, sc, cliRuntime{bin: sc.Server.Runtime}, out, envOr("DATA_DIR", "ibench-data"), log.Printf)
+	var rt containerRuntime = cliRuntime{bin: sc.Server.Runtime}
+	if sc.Server.Runtime == "openshift" {
+		ort, err := newOpenShiftRuntime(ctx, sc.Server)
+		if err != nil {
+			log.Print("hata: ", err)
+			return 1
+		}
+		// printed so the args can be put back by hand if the process is killed (SIGKILL) mid-sweep
+		log.Printf("%s %s/%s, konteyner %q, özgün argümanlar: %q", sc.Server.Kind, sc.Server.Namespace, sc.Server.Name, ort.s.Container, ort.Orig)
+		rt = ort
+	}
+	sum, err := runSweep(ctx, sc, rt, out, envOr("DATA_DIR", "ibench-data"), log.Printf)
 	if sum != nil {
 		printSweep(os.Stdout, sum)
 		if sum.Best != "" {
@@ -159,14 +173,21 @@ func sweepCLI(cfgPath, out string) int {
 	}
 	if err != nil {
 		log.Print("hata: ", err)
+	}
+	return sweepExit(sum, err)
+}
+
+// sweepExit: 0 only when every variant is done and nothing failed after the variants (restore, summary).
+func sweepExit(sum *SweepSummary, err error) int {
+	if err != nil || sum == nil || len(sum.Results) == 0 {
 		return 1
 	}
 	for _, r := range sum.Results {
-		if r.Status == "done" {
-			return 0
+		if r.Status != "done" {
+			return 1
 		}
 	}
-	return 1
+	return 0
 }
 
 func reportCLI(spec string, list bool, out string, files []string) int {
@@ -249,6 +270,7 @@ func runCLIGate(cfgPath, out, html string, failUnder float64) int {
 		return 2
 	}
 	id := newRunID()
+	out = strings.ReplaceAll(out, "{id}", id) // -o /data/runs/nightly-{id}.json: a new dated file per scheduled run
 	if out == "" {
 		out = "run-" + id + ".json"
 	} else if base := strings.TrimSuffix(filepath.Base(out), ".json"); safeID.MatchString(base) {

@@ -28,8 +28,9 @@ td:first-child,th:first-child{text-align:left}td.bad{color:var(--bad);font-weigh
 dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin:0}
 dt{color:var(--text-2)}dd{margin:0;word-break:break-word}.warn{color:var(--bad)}
 code{background:var(--grid);padding:1px 5px;border-radius:4px;word-break:break-word}
+.exp{display:flex;gap:8px;justify-content:flex-end;margin:0 0 6px}.exp button{font-size:12px;padding:3px 10px}
 footer{margin-top:40px;color:var(--muted);font-size:12px}
-@media print{.btns{display:none}.card,.kpi,.tbl,.insights,dl{break-inside:avoid}}
+@media print{.btns,.exp{display:none}.card,.kpi,.tbl,.insights,dl{break-inside:avoid}}
 @media(max-width:860px){.grid{grid-template-columns:1fr}header{flex-direction:column}dl{grid-template-columns:1fr}}
 </style>
 <script>/*PLOTLY*/</script>
@@ -134,6 +135,8 @@ function insights(run) {
   return out;
 }
 
+const kpiTiles = run => kpis(run).map(([l, v, u, cls]) => `<div class="kpi ${cls}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="u">${esc(u)}</div></div>`).join("");
+
 function kpis(run) {
   const st = stages(run), rec = recommend(run);
   if (!st.length) return [];
@@ -210,8 +213,17 @@ const add = (lay, shape, note) => { lay.shapes = [...(lay.shapes || []), shape];
 const SLO_LINE = {color: SLO_COLOR, width: 1.5, dash: "dash"};
 
 // SLO limit across a value axis. On a log axis shapes take data values but annotations take log10.
-const sloH = (lay, y, label, log) => add(lay, {type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: y, y1: y, line: SLO_LINE},
-  {xref: "paper", x: 0, xanchor: "left", yref: "y", y: log ? Math.log10(y) : y, yanchor: "bottom", text: `SLO ${label}`});
+const sloH = (lay, y, label, log, color) => add(lay, {type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: y, y1: y, line: color ? {...SLO_LINE, color} : SLO_LINE},
+  {xref: "paper", x: 0, xanchor: "left", yref: "y", y: log ? Math.log10(y) : y, yanchor: "bottom", text: `SLO ${label}`, ...(color ? {font: {size: 11, color}} : {})});
+
+// SLO line(s) for one metric (key = "ttft_ms" / "tpot_ms"): one red line when every run has the same limit,
+// else one dashed line per run in that run's colour
+function sloLines(lay, runs, key, log) {
+  const lim = runs.map(r => r.config.slo[key]);
+  if (lim.every(v => v === lim[0])) return sloH(lay, lim[0], `${G(lim[0])} ms`, log);
+  runs.forEach((r, i) => { lay = sloH(lay, lim[i], `${r.name} ${G(lim[i])} ms`, log, C[i % C.length]); });
+  return lay;
+}
 
 // shade the load levels beyond the SLO capacity (x is the log load axis of chart())
 function band(lay, run) {
@@ -329,7 +341,7 @@ function singleCharts(run) {
   return out.filter(Boolean);
 }
 
-function timeline(run) {
+function timeline(run, label) {
   const ts = run.timeseries || [], gs = run.gpu_series || [];
   if (!ts.length) return "";
   const t = ts.map(p => p.t), has = k => ts.some(p => p[k] != null), col = k => ts.map(p => p[k] ?? null), panels = [];
@@ -359,21 +371,21 @@ function timeline(run) {
     lastLabel = s.t_start;
     lay.annotations.push({xref: "x", yref: "paper", x: s.t_start, xanchor: "left", y: 1, yanchor: "top", text: lvl(run, s.level), showarrow: false, font: {size: 10}});
   });
-  return chart("Zaman çizelgesi — yük, kuyruk, canlı throughput, KV cache ve GPU", out, lay, {height: 140 + 170 * n, wide: true});
+  return chart("Zaman çizelgesi — yük, kuyruk, canlı throughput, KV cache ve GPU" + (label ? ` · ${label}` : ""), out, lay, {height: 140 + 170 * n, wide: true});
 }
 
 function compareCharts(runs) {
-  const xl = levelsOf(runs), slo = runs[0].config.slo, out = [];
+  const xl = levelsOf(runs), out = [];
   const steadyAll = runs.every(r => stages(r).every(s => s.steady_out_tok_per_s != null));
   const specs = [
     ["Throughput (çıkış tok/s)", "token / s", s => steadyAll ? s.steady_out_tok_per_s : s.out_tok_per_s],
     ["Goodput %", "% istek", s => s.goodput_pct],
-    ["TTFT p95", "ms", s => s.ttft.p95, slo.ttft_ms], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95"), slo.tpot_ms],
+    ["TTFT p95", "ms", s => s.ttft.p95, "ttft_ms"], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95"), "tpot_ms"],
     ["Uçtan uca yanıt süresi p95", "saniye", s => s.e2e.p95 / 1000]];
-  for (const [title, yt, fn, lim] of specs) {
+  for (const [title, yt, fn, limKey] of specs) {
     const tr = runs.map((r, i) => { const st = stages(r); return line(st.map(s => s.level), st.map(fn), r.name, C[i % C.length]); });
     const ylog = yt === "ms" || yt === "saniye", lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: yt}}};
-    out.push(chart(title, tr, lim ? sloH(lay, lim, `${G(lim)} ms`, ylog && logAxis) : lay, {xlog: xl, ylog}));
+    out.push(chart(title, tr, limKey ? sloLines(lay, runs, limKey, ylog && logAxis) : lay, {xlog: xl, ylog}));
   }
   const tr = runs.map((r, i) => { const st = stages(r); return {
     type: "scatter", mode: "lines+markers", x: st.map(tok), y: st.map(s => s.user_tok_per_s), name: r.name, text: st.map(s => lvl(r, s.level)),
@@ -393,7 +405,8 @@ function compareCharts(runs) {
 
 // ---------------------------------------------------------------- tables
 
-const table = (head, rows) => `<div class="tbl"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+const EXP = '<div class="exp"><button type="button" data-exp="csv">CSV indir</button><button type="button" data-exp="md">Markdown kopyala</button></div>';
+const table = (head, rows) => EXP + `<div class="tbl"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 
 function stageTable(run) {
   const slo = run.config.slo, steady = run.stages.some(s => s.steady_out_tok_per_s != null), ttfo = run.stages.some(s => s.ttfo), net = run.stages.some(s => s.network_ms != null);
@@ -479,16 +492,18 @@ const GLOSSARY = `
 
 // ---------------------------------------------------------------- custom report (ibench report -f report.json)
 
-// SLO limit for a TTFT/TPOT percentile, else null
-const limitOf = (key, slo) => /^ttft\.p\d+$/.test(key) ? slo.ttft_ms : /^tpot\.p\d+$/.test(key) ? slo.tpot_ms : null;
+// SLO field for a TTFT/TPOT percentile, else null
+const limitKey = key => /^ttft\.p\d+$/.test(key) ? "ttft_ms" : /^tpot\.p\d+$/.test(key) ? "tpot_ms" : null;
+const limitOf = (key, slo) => limitKey(key) && slo[limitKey(key)];
 const metricVal = (s, m) => num(g(s, ...m.key.split(".")));
+const emptyMetric = (runs, m) => runs.every(r => (r.stages || []).every(s => metricVal(s, m) == null));   // never measured anywhere
 
 function metricCharts(runs, ms) {
-  const xl = levelsOf(runs), slo = runs[0].config.slo;
-  return ms.map(m => {
+  const xl = levelsOf(runs);
+  return ms.filter(m => !emptyMetric(runs, m)).map(m => {          // never-measured metrics are skipped; the warning box names them
     const tr = runs.map((r, i) => { const st = stages(r); return line(st.map(s => s.level), st.map(s => metricVal(s, m)), r.name, C[i % C.length]); });
-    const lim = limitOf(m.key, slo), ylog = m.unit === "ms" && !/^(network_ms|client\.)/.test(m.key), lay ={xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: m.unit}}, showlegend: runs.length > 1};
-    return chart(m.label, tr, lim ? sloH(lay, lim, `${G(lim)} ms`, ylog && logAxis) : lay, {xlog: xl, ylog});
+    const lk = limitKey(m.key), ylog = m.unit === "ms" && !/^(network_ms|client\.)/.test(m.key), lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: m.unit}}, showlegend: runs.length > 1};
+    return chart(m.label, tr, lk ? sloLines(lay, runs, lk, ylog && logAxis) : lay, {xlog: xl, ylog});
   });
 }
 
@@ -499,11 +514,39 @@ function metricTable(runs, ms) {
   return table(["Test", "Yük", ...ms.map(m => `${m.label} (${m.unit})`)], rows);
 }
 
-function customReport(runs, ms) {
-  const charts = metricCharts(runs, ms);
-  if (charts.length % 2) charts[charts.length - 1] = charts[charts.length - 1].replace('class="card"', 'class="card wide"');
-  return `<h2>Özet</h2>${compareTable(runs)}<h2>Seçilen metrikler</h2><div class="grid">${charts.join("")}</div>` +
-    `<h2>Seviye bazında</h2>${metricTable(runs, ms)}`;
+// warning box: requested metrics that no stage of any run has a value for
+function emptyWarn(runs, ms) {
+  const bad = ms.filter(m => emptyMetric(runs, m));
+  if (!bad.length) return "";
+  const has = p => bad.some(m => m.key.startsWith(p)), other = bad.some(m => !/^(server|gpu)\./.test(m.key));
+  const hint = [has("server.") && "server.*: vLLM /metrics erişilemedi", has("gpu.") && "gpu.*: Prometheus/DCGM yok",
+    other && "diğerleri: ilgili alan bu testlerde kaydedilmemiş"].filter(Boolean).join("; ");
+  return `<div class="insights"><ul><li class="warn">Şu metrikler hiçbir testte ölçülmemiş: ${bad.map(m => `${esc(m.label)} (<code>${esc(m.key)}</code>)`).join(", ")}. ` +
+    `Grafikleri çizilmedi, tabloda "–" görünür. Olası sebep: ${hint}.</li></ul></div>`;
+}
+
+// report.json "sections": render order of the custom report; default is summary, charts, table
+const SECTIONS = {
+  summary: runs => `<h2>Özet</h2>${compareTable(runs)}`,
+  charts: (runs, ms) => {
+    const charts = metricCharts(runs, ms);
+    if (charts.length % 2) charts[charts.length - 1] = charts[charts.length - 1].replace('class="card"', 'class="card wide"');
+    return charts.length ? `<h2>Seçilen metrikler</h2><div class="grid">${charts.join("")}</div>` : "";
+  },
+  table: (runs, ms) => ms.length ? `<h2>Seviye bazında</h2>${metricTable(runs, ms)}` : "",
+  insights: runs => `<h2>Ne anlama geliyor?</h2>` + (runs.length === 1
+    ? `<div class="insights"><ul>${insights(runs[0]).map(i => `<li>${i}</li>`).join("")}${runWarns(runs[0])}</ul></div>`
+    : runs.map(r => `<div class="insights"><ul><li>${insights(r)[0]}</li></ul></div>`).join("")),
+  timeline: runs => {
+    const cards = runs.map(r => timeline(r, runs.length > 1 ? r.name : "")).filter(Boolean);
+    return `<h2>Zaman çizelgesi</h2>` + (cards.length ? `<div class="grid">${cards.join("")}</div>` : `<div class="sub">Zaman serisi kaydı yok.</div>`);
+  },
+  kpis: runs => `<h2>Öne çıkanlar</h2>` + (runs.length === 1 ? `<div class="kpis">${kpiTiles(runs[0])}</div>`
+    : runs.map((r, i) => `<div class="sub" style="margin:12px 0 6px"><span class="dot" style="background:${C[i % C.length]}"></span><b>${esc(r.name)}</b></div><div class="kpis">${kpiTiles(r)}</div>`).join(""))
+};
+
+function customReport(runs, ms, sections) {
+  return emptyWarn(runs, ms) + (sections && sections.length ? sections : ["summary", "charts", "table"]).map(k => SECTIONS[k](runs, ms)).join("");
 }
 
 // ---------------------------------------------------------------- capacity plan (Go: capacity.go planFor; keep in step)
@@ -531,10 +574,12 @@ function planSection(runs) {
 
 // ---------------------------------------------------------------- page
 
+const runWarns = run => (run.warnings || []).map(w => `<li class="warn">${esc(w)}</li>`).join("") + (run.error ? `<li class="warn">Hata: ${esc(run.error)}</li>` : "");
+
 function render(runs) {
   if (!runs.length) return ["Inference Bench", "Test seçilmedi", ""];
-  if (VIEW && VIEW.metrics.length)
-    return [VIEW.title || (runs.length > 1 ? "Model karşılaştırma" : runs[0].name), runs.map(r => esc(r.name)).join(", "), customReport(runs, VIEW.metrics)];
+  if (VIEW && (VIEW.metrics.length || (VIEW.sections || []).length))
+    return [VIEW.title || (runs.length > 1 ? "Model karşılaştırma" : runs[0].name), runs.map(r => esc(r.name)).join(", "), customReport(runs, VIEW.metrics, VIEW.sections)];
   if (runs.length > 1) {
     const par = parallelGroup(runs);
     const note = par ? `<div class="insights"><ul><li class="warn">Bu hedefler aynı anda ölçüldü: aynı GPU'ları veya gateway'i paylaşıyorlarsa sonuçlar birbirini etkiler. İstemcinin CPU'su ve ağı da paylaşıldı.</li></ul></div>` : "";
@@ -545,9 +590,7 @@ function render(runs) {
     return [same && g.name ? g.name : "Model karşılaştırma", runs.map(r => esc(r.name)).join(", ") + (par ? " · aynı anda koşuldu" : ""), body];
   }
   const run = runs[0], rs = run.resolved || {};
-  const tiles = kpis(run).map(([l, v, u, cls]) => `<div class="kpi ${cls}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="u">${esc(u)}</div></div>`).join("");
-  let warns = (run.warnings || []).map(w => `<li class="warn">${esc(w)}</li>`).join("");
-  if (run.error) warns += `<li class="warn">Hata: ${esc(run.error)}</li>`;
+  const tiles = kpiTiles(run), warns = runWarns(run);
   const charts = stages(run).length ? singleCharts(run) : [], tl = timeline(run);
   if (charts.length % 2) charts[charts.length - 1] = charts[charts.length - 1].replace('class="card"', 'class="card wide"');   // no hole in the grid
   const body = `<div class="kpis">${tiles}</div><h2>Ne anlama geliyor?</h2><div class="insights"><ul>${insights(run).map(i => `<li>${i}</li>`).join("")}${warns}</ul></div>` +
@@ -559,7 +602,7 @@ function render(runs) {
 // ---------------------------------------------------------------- theme
 
 const RUNS = [JSON.parse(document.getElementById("runs").textContent)].flat();
-const VIEW = JSON.parse(document.getElementById("view").textContent);   // null, or {title, names, metrics} from report.json
+const VIEW = JSON.parse(document.getElementById("view").textContent);   // null, or {title, names, metrics, sections} from report.json
 if (VIEW) VIEW.names.forEach((n, i) => { if (n) RUNS[i].name = n; });
 RUNS.forEach(r => { r.name = String(r.name ?? "").replace(/<[^>]*>/g, ""); });   // Plotly renders tags (links, styles) in legend names
 const $ = id => document.getElementById(id);
@@ -582,6 +625,36 @@ function draw() {                        // (re)build everything: colours depend
     throw e;
   }
 }
+// ---------------------------------------------------------------- table export (CSV / Markdown, client side)
+
+const cells = tr => [...tr.cells].flatMap(c => [c.textContent.trim(), ...Array(c.colSpan - 1).fill("")]);   // colspan -> empty cells
+const csvCell = v => /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+const mdCell = v => v.replace(/\|/g, "\\|").replace(/\s*[\r\n]+\s*/g, " ");
+function toMarkdown(rows) {
+  const row = r => `| ${r.map(mdCell).join(" | ")} |`;
+  return [row(rows[0]), row(rows[0].map(() => "---")), ...rows.slice(1).map(row)].join("\n") + "\n";
+}
+function copyText(text) {                // clipboard API needs a secure context; fall back to execCommand
+  const old = () => { const a = document.createElement("textarea"); a.value = text; a.style.cssText = "position:fixed;opacity:0"; document.body.appendChild(a); a.select();
+    try { document.execCommand("copy"); } finally { a.remove(); } };
+  return navigator.clipboard ? navigator.clipboard.writeText(text).catch(old) : Promise.resolve().then(old);
+}
+$("body").addEventListener("click", e => {
+  const b = e.target.closest("button[data-exp]");
+  if (!b) return;
+  const bar = b.closest(".exp"), rows = [...bar.nextElementSibling.querySelectorAll("tr")].map(cells);
+  if (b.dataset.exp === "csv") {
+    let h = bar.previousElementSibling; while (h && h.tagName !== "H2") h = h.previousElementSibling;
+    const name = [$("ttl").textContent, h && h.textContent].filter(Boolean).join(" ").replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^-+|-+$/g, "") || "ibench";
+    const url = URL.createObjectURL(new Blob(["﻿" + rows.map(r => r.map(csvCell).join(",")).join("\r\n") + "\r\n"], {type: "text/csv;charset=utf-8"}));
+    const a = Object.assign(document.createElement("a"), {href: url, download: name + ".csv"});
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } else copyText(toMarkdown(rows)).then(() => {
+    const t = b.textContent; b.textContent = "Kopyalandı"; setTimeout(() => { b.textContent = t; }, 1500);
+  });
+});
+
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem("llmbench-theme", t); } catch (e) {}

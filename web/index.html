@@ -105,7 +105,9 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
       <input type="text" id="model" list="models" placeholder="boşsa otomatik algılanır"><datalist id="models"></datalist></div>
     <div class="f full" data-grp><label for="ep_tname">Hedef 1 adı (opsiyonel, boşsa hedef-1)</label><input type="text" id="ep_tname"></div>
   </div>
-  <div class="btns" style="margin-bottom:10px"><button type="button" id="resolve">Bağlantıyı test et</button></div>
+  <div class="btns" style="margin-bottom:10px"><button type="button" id="resolve">Bağlantıyı test et</button>
+    <button type="button" id="disc" title="Namespace alanındaki (boşsa izinli tüm) namespace'lerde InferenceService, Service ve Route listeler">Kümeden seç</button></div>
+  <div id="discBox" hidden><select id="discSel" aria-label="Kümedeki model endpoint'leri"></select></div>
   <div id="resolveOut" class="msg ok" hidden></div>
 
   <div id="tgtRows"></div>
@@ -396,7 +398,7 @@ function syncTargets(){
 }
 $('addTgt').onclick = () => { const r = addTarget(); if (r) rowEl(r)('tname').focus(); };
 
-const SKIP = new Set(['ep_key','ds_file','preset']);
+const SKIP = new Set(['ep_key','ds_file','preset','discSel']);
 const fields = () => [...$('form').querySelectorAll('input[id],select[id],textarea#labels')].filter(e => !SKIP.has(e.id));
 function saveForm(){
   const o = {}; fields().forEach(e => o[e.id] = (e.type === 'checkbox' || e.type === 'radio') ? e.checked : e.value);
@@ -427,6 +429,32 @@ $('resolve').onclick = async () => {
     if (!$('model').value.trim() && r.models && r.models[0]) $('model').value = r.models[0];
   } catch(e){ show(out, 'Bağlantı hatası: ' + e.message, 'err'); }
   b.disabled = false;
+};
+
+/* ---- cluster picker: GET /api/discover fills the endpoint fields ---- */
+let discItems = [];
+$('disc').onclick = async () => {
+  const out = $('resolveOut'), b = $('disc');
+  if (!['service','route','pod'].includes($('ep_type').value)) { $('ep_type').value = 'service'; vis(); } // shows the namespace field
+  b.disabled = true; show(out, 'Kümede aranıyor…', 'ok');
+  try {
+    const r = await api('/api/discover?namespace=' + encodeURIComponent($('ep_ns').value.trim()));
+    discItems = r.items || [];
+    $('discSel').innerHTML = '<option value="">' + esc(discItems.length ? discItems.length + ' aday — seçin…' : 'Aday bulunamadı') + '</option>' +
+      discItems.map((c, i) => `<option value="${i}">${esc(c.kind)} · ${esc(c.namespace)}/${esc(c.name)}` +
+        (c.ready === false ? ' (hazır değil)' : '') + (c.detail ? ' · ' + esc(c.detail) : '') + (c.url ? ' · ' + esc(c.url) : '') + '</option>').join('');
+    $('discBox').hidden = false;
+    show(out, (r.warnings || []).join('\n'), 'err');
+  } catch(e){ show(out, 'Kümeden okunamadı: ' + e.message, 'err'); }
+  b.disabled = false;
+};
+$('discSel').onchange = e => {
+  const c = discItems[e.target.value];
+  if (!c) return;
+  const ep = c.endpoint;
+  $('ep_type').value = ep.type; $('ep_url').value = ep.url || ''; $('ep_name').value = ep.name || '';
+  $('ep_ns').value = ep.namespace || ''; $('ep_port').value = ep.port || 8080; $('ep_scheme').value = ep.scheme || 'http';
+  vis();
 };
 
 /* ---- datasets ---- */

@@ -9,8 +9,13 @@ rules:
   - apiGroups: ["route.openshift.io"]
     resources: ["routes"]
     verbs: ["get", "list"]
+  # "Kümeden seç" in the UI (GET /api/discover) lists KServe InferenceServices; read only
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["inferenceservices"]
+    verbs: ["get", "list"]
 ---
-# Cluster-wide read so pod/service/route names can be resolved in any namespace.
+# Cluster-wide read so pod/service/route names can be resolved and models discovered in any namespace.
+# Write permission (for `ibench sweep` with runtime openshift) is never here: see rbac-sweep.yaml.
 # Least privilege: replace this ClusterRoleBinding with a RoleBinding (roleRef
 # ClusterRole inference-bench-resolver) in each model namespace.
 apiVersion: rbac.authorization.k8s.io/v1

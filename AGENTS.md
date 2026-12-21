@@ -201,6 +201,10 @@ The rule "in the SLO" is the same rule as in [step 5](#5-read-the-result). Thus 
 | `2` | `-f` is missing, the config file is missing or not valid, or `-o` / `-html` is not writable (checked before the run). Stderr gives the reason. No request was sent. |
 | `3` | Only with `-fail-under N`: the run is complete (status `done`), but the SLO capacity level is below N, or no load level met the SLO. For a config with `targets`: any target is under N. Codes `1` and `2` win over `3`. Without `-fail-under` this code never happens. |
 
+`{id}` in the `-o` file name becomes a new run id. Example: `-o /data/runs/nightly-{id}.json`. Use it for scheduled runs (`openshift/cronjob-run.yaml`, `openshift/tekton-task.yaml`).
+
+Exit codes of `ibench sweep`: `0` all variants have status `done`. `1` one or more variants failed or were stopped, or the original args of the OpenShift resource could not be restored. `2` the sweep config is not valid. Exit code `3` (a regression against a baseline) is not available yet.
+
 `ibench help`, `-h` and `--help` print the usage on stdout with exit code `0`. `ibench version`, `-v` and `--version` print the version.
 `ibench report` exits with `1` if the `-o` file cannot be written, and `2` for invalid input. `ibench compare` exits with `0` (no drop), `2` (invalid input) or `3` (see [Plan, CSV and gates](#plan-csv-and-gates)).
 
@@ -325,7 +329,10 @@ Copy `report.example.json` and change these fields:
 echo "exit code: $?"
 ```
 
-Exit code `2` means that the report file is not valid. Stderr gives the reason, for example `bilinmeyen metrik` (unknown metric).
+- `sections`: optional. The parts of the report and their sequence: `summary`, `charts`, `table`, `insights`, `timeline`, `kpis`. If you do not write it, the report has `summary`, `charts` and `table`.
+
+Exit code `2` means that the report file is not valid. Stderr gives the reason, for example `bilinmeyen metrik` (unknown metric) or `bilinmeyen bölüm` (unknown section).
+The report shows a warning box for each metric that no run has. Each table has the buttons "CSV indir" (CSV download) and "Markdown kopyala" (copy as Markdown).
 
 ## Plan, CSV and gates
 
@@ -366,6 +373,9 @@ Most messages are Turkish. Find the message text in this table.
 | `uyarı: GPU telemetrisi` | Warning only. No GPU data is available. | Continue. The latency and throughput numbers are valid. |
 | `uyarı: vLLM /metrics okunamadı` | Warning only. No server metrics are available. | Continue. The report has no queue, prefill and KV cache data. |
 | `metadata adresine istek engellendi` | The address is link-local (for example `169.254.169.254`). `ibench` refuses these addresses. | Use the address of the model server |
+| `küme dışında çalışıyor: kümeden model listesi` | `serve` only: "Kümeden seç" works only when `ibench serve` runs in a pod | Enter the endpoint by hand |
+| `güncellenemedi` or `hazır olmadı` or `rollout ilerlemiyor` | `sweep` with `runtime: openshift`: the patch was refused (no permission: `openshift/rbac-sweep.yaml` is not applied), or the rollout did not become ready in `ready_timeout_s` | Tell the user. Do not apply RBAC yourself. |
+| `özgün argümanlar geri yüklenemedi` | `sweep` with `runtime: openshift`: the original args are not restored | Tell the user at once. The original args are in the first log line of the sweep. |
 | `namespace ... izinli değil` | `serve` only: the namespace is not in `IBENCH_NAMESPACES` | Use a namespace from the list, or ask the administrator |
 | `Yetkisiz: IBENCH_TOKEN gerekli` | `serve` only: the API needs the token | Send `Authorization: Bearer <token>`, or open `/?token=<token>` once in the browser |
 | `max_model_len` in a warning | Input tokens + output tokens are more than the model limit | Decrease `dataset.input_tokens` or `dataset.output_tokens` |
@@ -401,7 +411,10 @@ Stop the mock server after the test.
 | `./bin/ibench compare base.json new.json -max-drop 10` | Prints the base, the new value and the % change of SLO capacity, tok/s at the SLO, peak tok/s, and TTFT p95 / TPOT p95 at the shared levels. Exit code `3` if SLO capacity or tok/s at the SLO fell more than `-max-drop` % (default 10). Exit code `2` for a missing file or different load modes. |
 | `./bin/ibench report -csv run1.json run2.json -o out.csv` | One CSV row for each run and load level. With `-f report.json`, the `metrics` of the file are extra columns. |
 | `./bin/ibench run -f multi.json -o outdir` | A config with `targets`. See [Procedure: measure several targets](#procedure-measure-several-targets). In `ibench serve`, `POST /api/runs` accepts the same config: each target becomes one stored run with the id `<group>-N`. A group is active until all targets are complete. A stop request for one run of the group stops the full group. |
-| `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. |
+| `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. In `matrix`, `true` adds the bare flag and `false` leaves the flag out (`"negate_false": true` in `server` gives `--no-<flag>`). |
+| `./bin/ibench sweep` with `"server": {"runtime": "openshift", "kind": "InferenceService" or "Deployment", "name", "namespace", "container"}` | In a pod only. Patches the args of the vLLM container one time for each variant, waits for the rollout, measures `bench.endpoint` (required), and restores the original args at the end. Each variant restarts the model. Needs `openshift/rbac-sweep.yaml` in the model namespace. Do this only when the user asks for it, and tell the user about the downtime first. |
+| `GET /metrics` (`serve`) | Prometheus gauges of the newest finished run for each name + model: `ibench_slo_capacity_level`, `ibench_out_tok_per_s_at_slo`, `ibench_peak_out_tok_per_s`, `ibench_ttft_p95_ms_at_slo`, `ibench_run_timestamp_seconds`. Needs `IBENCH_TOKEN` as bearer token when it is set. |
+| `GET /api/discover?namespace=<ns>` (`serve`) | In a pod only. Lists InferenceServices, and Services and Routes that look like model servers, with an `endpoint` object for the config. Without `namespace`: all `IBENCH_NAMESPACES`. |
 
 ## Web interface and API of `ibench serve`
 
@@ -431,5 +444,6 @@ The form builds a group like this: no top-level `endpoint` (a shared `api_key` w
 - If you change a `.go` file or a file in `web/` or `assets/`, run `make dist`. Commit the two new binaries in `bin/` together with the change.
 - If you change behaviour, update `README.md`, `README.en.md` and this file.
 - The committed binaries in `bin/` are not rebuilt and diffed in CI (Go stamps VCS data into them, so the build is not reproducible). CI only checks that `bin/ibench-linux-amd64 version` equals `VERSION` in the `Makefile` and in `openshift/build.yaml`. Keep these three in sync.
+- `openshift/cronjob-run.yaml`, `openshift/rbac-sweep.yaml`, `openshift/servicemonitor.yaml` and `openshift/tekton-task.yaml` are not in the kustomization. Never add write permission (patch) to `openshift/rbac.yaml`.
 - `openshift/job-run.yaml` is a run-on-demand Job (not in the kustomization). Test it with `oc apply --dry-run=client -f openshift/job-run.yaml`. The run file name is the run id, and `ibench serve` lists only `<data>/runs/<id>.json`.
 - The report is one file, `web/report.html`, with Plotly in the same file. Do not load a script from the internet.

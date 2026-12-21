@@ -216,6 +216,8 @@ func (s *server) routes() http.Handler {
 		s.report(w, ids[:min(len(ids), 8)])
 	})
 	mux.HandleFunc("GET /api/datasets", s.datasets)
+	mux.HandleFunc("GET /api/discover", s.discover)
+	mux.HandleFunc("GET /metrics", s.promMetrics) // behind IBENCH_TOKEN when it is set (requireToken)
 	mux.HandleFunc("POST /api/datasets", s.upload)
 	return sameOrigin(requireToken(mux, os.Getenv("IBENCH_TOKEN")))
 }
