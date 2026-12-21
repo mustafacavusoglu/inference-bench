@@ -145,8 +145,11 @@ oc cp <pod>:/tmp/run.json run.json
 | Exit code | Meaning |
 |---|---|
 | `0` | The run is complete. The run file has status `done`. |
-| `1` | The run failed or was stopped. Stderr has a line that starts with `hata:` (error). |
-| `2` | The config file is missing or not valid. Stderr gives the reason. No request was sent. |
+| `1` | The run failed or was stopped (stderr has a line that starts with `hata:`), or a result file (`-o`, `-html`) could not be written. |
+| `2` | `-f` is missing, the config file is missing or not valid, or `-o` / `-html` is not writable (checked before the run). Stderr gives the reason. No request was sent. |
+
+`ibench help`, `-h` and `--help` print the usage on stdout with exit code `0`. `ibench version`, `-v` and `--version` print the version.
+`ibench report` exits with `1` if the `-o` file cannot be written, and `2` for invalid input.
 
 ## Endpoint types
 
@@ -296,7 +299,7 @@ Stop the mock server after the test.
 | Command | What it does |
 |---|---|
 | `./bin/ibench serve -addr :8080 -data /tmp/ibench-data` | Web interface with a form, live progress, run history and reports |
-| `./bin/ibench report run.json > report.html` | Makes the report again from a run file |
+| `./bin/ibench report run.json > report.html` | Makes the report again from a run file. `-o report.html` writes a file instead of stdout. |
 | `./bin/ibench report -f report.json > report.html` | Makes a custom report. See [Custom report](#custom-report). |
 | `./bin/ibench report -metrics` | Lists the metric names for `report.json` |
 | `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. |
@@ -308,4 +311,6 @@ Stop the mock server after the test.
 - Text that the user sees (web interface, report, command output) is Turkish.
 - If you change a `.go` file or a file in `web/` or `assets/`, run `make dist`. Commit the two new binaries in `bin/` together with the change.
 - If you change behaviour, update `README.md`, `README.en.md` and this file.
+- The committed binaries in `bin/` are not rebuilt and diffed in CI (Go stamps VCS data into them, so the build is not reproducible). CI only checks that `bin/ibench-linux-amd64 version` equals `VERSION` in the `Makefile` and in `openshift/build.yaml`. Keep these three in sync.
+- `openshift/job-run.yaml` is a run-on-demand Job (not in the kustomization). Test it with `oc apply --dry-run=client -f openshift/job-run.yaml`. The run file name is the run id, and `ibench serve` lists only `<data>/runs/<id>.json`.
 - The report is one file, `web/report.html`, with Plotly in the same file. Do not load a script from the internet.

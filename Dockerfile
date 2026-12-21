@@ -1,10 +1,12 @@
 # Build: static Go binary (stdlib only, no network needed besides the base images)
-FROM registry.access.redhat.com/ubi9/go-toolset:latest AS build
+# Cross-compile on the build host (fast multi-arch builds under QEMU); TARGETARCH is empty for a plain build.
+FROM --platform=$BUILDPLATFORM registry.access.redhat.com/ubi9/go-toolset:latest AS build
 USER 0
 WORKDIR /src
 COPY . .
 ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /ibench . \
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /ibench . \
  && mkdir -p /out/data && chmod 0775 /out/data
 
 # Runtime: ~25 MB, runs as any non-root UID (OpenShift restricted-v2)

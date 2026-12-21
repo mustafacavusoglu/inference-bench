@@ -14,6 +14,11 @@ spec:
     type: Docker
     dockerStrategy:
       dockerfilePath: Dockerfile
+      # Reported by `ibench version`. Keep in sync with VERSION in the Makefile (CI checks this).
+      # Override for one build: oc start-build inference-bench --build-arg VERSION=0.3.1 ...
+      buildArgs:
+        - name: VERSION
+          value: "0.3.0"
   output:
     to:
       kind: ImageStreamTag

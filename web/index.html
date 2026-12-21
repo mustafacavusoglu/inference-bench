@@ -408,7 +408,10 @@ $('hist').addEventListener('click', async e => {
   }
   else if (!e.target.closest('a')) loadRun(id);
 });
-$('cmp').onclick = () => window.open('/api/compare?ids=' + [...sel].map(encodeURIComponent).join(','), '_blank', 'noopener');
+$('cmp').onclick = () => {
+  if (sel.size > 8) alert('En fazla 8 test karşılaştırılabilir; seçtiğin ilk 8 test kullanılacak (' + sel.size + ' seçili).');
+  window.open('/api/compare?ids=' + [...sel].map(encodeURIComponent).join(','), '_blank', 'noopener');
+};
 
 /* ---- start ---- */
 $('form').onsubmit = async e => {

@@ -24,6 +24,68 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
 
+  # The binaries committed in bin/ are not rebuilt and diffed on purpose: a Go build is not reproducible here.
+  # `go build` stamps vcs.revision / vcs.modified into the binary (the committed ones carry the parent commit
+  # of a dirty tree) and CI uses another Go patch version than the machine that ran `make dist`.
+  # So this job only checks that the committed binaries are usable and match the version in the Makefile.
+  bin-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check committed binaries in bin/
+        run: |
+          set -euo pipefail
+          want="$(sed -n 's/^VERSION ?= *//p' Makefile)"
+          got="$(bin/ibench-linux-amd64 version)"
+          test "${got}" = "${want}" || { echo "bin/ibench-linux-amd64 reports '${got}', Makefile VERSION is '${want}': run make dist"; exit 1; }
+          grep -q "value: \"${want}\"" openshift/build.yaml || { echo "openshift/build.yaml VERSION build arg differs from Makefile VERSION '${want}'"; exit 1; }
+          go version -m bin/ibench-linux-arm64 | head -1   # arm64 cannot run on this runner: only check that it is a Go binary
+          go version -m bin/ibench-linux-arm64 | grep -q "GOARCH=arm64"
+          bin/ibench version
+
+  # Multi-arch container image. Pushed to ghcr.io only on a v* tag; every other run only builds it.
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to ghcr.io
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=sha
+      - name: Version
+        id: ver
+        run: |
+          VERSION="${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then VERSION="${GITHUB_REF_NAME}"; fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.ver.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
   build:
     needs: test
     runs-on: ubuntu-latest

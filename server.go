@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,11 +34,30 @@ type server struct {
 func (s *server) runsDir() string     { return filepath.Join(s.dir, "runs") }
 func (s *server) datasetsDir() string { return filepath.Join(s.dir, "datasets") }
 
-func saveRun(path string) func(*Run) {
+func saveRun(path string) func(*Run) { return saveRunTo(path, nil) }
+
+// saveRunTo writes the run atomically. A failure is logged and shown as a run warning;
+// last (optional) holds the result of the latest save.
+func saveRunTo(path string, last *error) func(*Run) {
 	return func(r *Run) {
 		tmp := path + ".tmp"
-		if os.WriteFile(tmp, r.JSON(), 0o644) == nil {
-			os.Rename(tmp, path)
+		err := os.WriteFile(tmp, r.JSON(), 0o644)
+		if err == nil {
+			if err = os.Rename(tmp, path); err != nil {
+				os.Remove(tmp)
+			}
+		}
+		if last != nil {
+			*last = err
+		}
+		if err != nil {
+			log.Printf("run dosyası kaydedilemedi (%s): %v", path, err)
+			w := "Sonuç dosyası kaydedilemedi, sonuçlar kalıcı olmayabilir: " + err.Error()
+			r.update(func() {
+				if !slices.Contains(r.Warnings, w) {
+					r.Warnings = append(r.Warnings, w)
+				}
+			})
 		}
 	}
 }
@@ -154,7 +175,11 @@ func (s *server) routes() http.Handler {
 		s.report(w, []string{r.PathValue("id")})
 	})
 	mux.HandleFunc("GET /api/compare", func(w http.ResponseWriter, r *http.Request) {
-		ids := strings.Split(r.URL.Query().Get("ids"), ",")
+		ids := slices.DeleteFunc(strings.Split(r.URL.Query().Get("ids"), ","), func(id string) bool { return id == "" })
+		if len(ids) == 0 {
+			fail(w, 400, "ids gerekli: /api/compare?ids=a,b")
+			return
+		}
 		s.report(w, ids[:min(len(ids), 8)])
 	})
 	mux.HandleFunc("GET /api/datasets", s.datasets)

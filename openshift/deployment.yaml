@@ -27,8 +27,12 @@ spec:
           env:
             - {name: DATA_DIR, value: /data}
           resources:
-            requests: {cpu: 200m, memory: 256Mi}
-            limits: {cpu: "4", memory: 1Gi}   # Go client uses several cores at high concurrency
+            # No CPU limit on purpose: a CFS quota (limits.cpu) throttles the Go client at high concurrency,
+            # and that throttling shows up as extra TTFT/TPOT jitter in a latency tool. The request keeps
+            # 1 core reserved. Memory is limited as usual. If your cluster demands a CPU limit, set
+            # requests.cpu == limits.cpu (e.g. "2") instead of a limit above the request.
+            requests: {cpu: "1", memory: 256Mi}
+            limits: {memory: 1Gi}
           livenessProbe:
             httpGet: {path: /healthz, port: 8080}
             initialDelaySeconds: 10

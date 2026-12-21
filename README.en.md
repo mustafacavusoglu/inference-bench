@@ -91,11 +91,14 @@ Notes:
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web UI + API. The `DATA_DIR` environment variable also works. Runs are stored as JSON under the data dir (a PVC on OpenShift). |
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Headless run (CI or an OpenShift Job). Prints a per-level summary table. |
 | `ibench sweep -f sweep.json [-o outdir]` | Start the server in podman/docker once per flag variant, benchmark each, write `comparison.html` + `summary.json`. See [Server parameter sweep](#server-parameter-sweep). |
-| `ibench report run1.json [run2.json ...] > report.html` | One report, or a comparison report when you pass several files. |
+| `ibench report [-o report.html] run1.json [run2.json ...]` | One report, or a comparison report when you pass several files. Without `-o` it writes to stdout (`> report.html` also works). |
 | `ibench report -f report.json > report.html` | Custom report: which run files and which metrics. See [Custom report](#custom-report). |
 | `ibench report -metrics` | Lists the metric names you can use in `report.json`. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Fake vLLM server: streaming, batching slowdown, KV cache, `/metrics`. For trying the tool without a GPU. |
-| `ibench version` | Version. |
+| `ibench version` (`-v`, `--version`) | Version. |
+| `ibench help` (`-h`, `--help`) | Usage summary, exit code 0. |
+
+Exit codes of `ibench run`: `0` done, `1` the benchmark failed or was stopped, or a result file (`-o`, `-html`) could not be written, `2` the config is missing or not valid, or an output file is not writable from the start (no request is sent).
 
 ## Custom report
 
@@ -322,6 +325,7 @@ The tool runs on OpenShift behind OAuth as a single replica. The steps below go 
 | `service.yaml` | 8443, serving cert from service-ca |
 | `route.yaml` | reencrypt |
 | `networkpolicy.yaml` | Only 8443 is reachable; the unauthenticated 8080 stays pod-local |
+| `job-run.yaml` | Optional, not in the kustomization: ConfigMap + `ibench run` Job (section 9 below) |
 | `demo-mock.yaml` | Optional: Deployment + Service `ibench-mock` (port 8000) running `ibench mock`, same image |
 
 The `Dockerfile` is multi-stage: build on ubi9 go-toolset, run on ubi9 ubi-micro. The image is about 40 MB and runs as a non-root arbitrary UID. `ENTRYPOINT ibench`, `CMD serve`.
@@ -368,6 +372,17 @@ oc rollout status deploy/inference-bench
 
 The deployment rolls out by itself when the build finishes, through the ImageStream trigger.
 
+Notes:
+
+- **Smaller upload:** `--from-dir=.` uploads everything in the directory (`.git`, the `ibench` binary in the root, `bin/`: about 80 MB). `.dockerignore` only applies during the build; it does not shrink the upload. To upload only the source (about 2.5 MB):
+  ```bash
+  git archive --format=tar.gz -o /tmp/ibench-src.tgz HEAD ':(exclude)bin' ':(exclude)docs'
+  oc start-build inference-bench --from-archive=/tmp/ibench-src.tgz --follow
+  ```
+  `oc start-build --from-repo=.` also works, but the committed `bin/` (about 30 MB) is still uploaded.
+- **Version:** the output of `ibench version` comes from the `VERSION` build arg in the BuildConfig (`build.yaml`; its default is the `VERSION` in the Makefile, so update both together; CI checks this). For one build: `oc start-build inference-bench --build-arg VERSION=0.3.1 ...`.
+- **Namespace:** the image path in `deployment.yaml` (`.../inference-bench/inference-bench:latest`) and the `--openshift-sar` argument of oauth-proxy have the namespace `inference-bench` written in. The `namespace:` in `kustomization.yaml` does not rewrite them. If you use another namespace, change these two places (and the image path in `job-run.yaml`) by hand.
+
 ### 5. Open the UI
 
 ```bash
@@ -400,37 +415,25 @@ In the UI choose endpoint type `Service`, name `ibench-mock`, namespace `inferen
 
 ### 9. Headless run as a Job (optional)
 
-You can run `ibench run` from the same image. Put the config in a ConfigMap, mount it in a Job, and write the output to the PVC:
+You can run `ibench run` from the same image. Ready-made manifest: [`openshift/job-run.yaml`](openshift/job-run.yaml) (ConfigMap + Job). It is not in `kustomization.yaml`; you apply it by hand when you need it:
 
 ```bash
-oc create configmap ibench-config --from-file=config.json
+# 1. edit the endpoint, model and load in the ConfigMap inside openshift/job-run.yaml
+oc apply --dry-run=client -f openshift/job-run.yaml   # syntax check
+oc apply -f openshift/job-run.yaml
+oc logs -f job/ibench-run
 ```
 
-```yaml
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: ibench-run
-spec:
-  template:
-    spec:
-      restartPolicy: Never
-      serviceAccountName: inference-bench
-      containers:
-        - name: ibench
-          image: image-registry.openshift-image-registry.svc:5000/inference-bench/inference-bench:latest
-          args: ["run", "-f", "/cfg/config.json", "-o", "/data/run.json", "-html", "/data/report.html"]
-          volumeMounts:
-            - {name: cfg, mountPath: /cfg}
-            - {name: data, mountPath: /data}
-      volumes:
-        - name: cfg
-          configMap: {name: ibench-config}
-        - name: data
-          persistentVolumeClaim: {claimName: inference-bench-data}   # RWO: may hang if the serve pod is on another node; use a separate PVC if needed
-```
+The manifest does these on purpose:
 
-For Service/Route/Pod name resolution the ServiceAccount needs the `inference-bench-resolver` permissions; the `serviceAccountName` above provides them.
+- `backoffLimit: 0`: a failed benchmark does not restart by itself. The default (6) would load a live model up to 7 times.
+- `ttlSecondsAfterFinished: 86400`: the finished Job and pod are deleted after 1 day; the result stays on the PVC.
+- `resources`: requests == limits for CPU and memory, so a noisy neighbour does not change the measured latency.
+- The output goes to `/data/runs/ibench-run.json`. `ibench serve` lists only the files in `runs/`, and the file name must be the run id. `ibench run -o` uses the file name (without `.json`) as the run id, so the result shows in the UI. A file written to the PVC root, like `/data/run.json`, never shows in the UI.
+
+To run again: `oc delete job ibench-run && oc apply -f openshift/job-run.yaml` (the result file is overwritten). To keep the old result, change the Job name and the `-o` file name.
+
+For Service/Route/Pod name resolution the ServiceAccount needs the `inference-bench-resolver` permissions; the `serviceAccountName` in the manifest provides them. The PVC is `ReadWriteOnce`, so the Job pod must run on the same node as the serve pod; if not, the pod stays `Pending` (use a separate PVC then).
 
 ### Least privilege
 

@@ -91,11 +91,14 @@ Dikkat edilecekler:
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web arayüzü + API. `DATA_DIR` ortam değişkeni de çalışır. Çalıştırmalar data dizininde JSON olarak saklanır (OpenShift'te PVC). |
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Arayüzsüz çalıştırma (CI veya OpenShift Job). Seviye başına özet tablo basar. |
 | `ibench sweep -f sweep.json [-o outdir]` | Sunucuyu podman/docker ile her bayrak varyantı için başlat, her birini ölç, `comparison.html` + `summary.json` yaz. Bkz. [Sunucu parametre sweep'i](#sunucu-parametre-sweepi). |
-| `ibench report run1.json [run2.json ...] > report.html` | Tek rapor; birden fazla dosya verirsen karşılaştırma raporu. |
+| `ibench report [-o report.html] run1.json [run2.json ...]` | Tek rapor; birden fazla dosya verirsen karşılaştırma raporu. `-o` yoksa stdout'a yazar (`> report.html` da olur). |
 | `ibench report -f report.json > report.html` | Özel rapor: hangi run dosyaları ve hangi metrikler. Bkz. [Özel rapor](#özel-rapor). |
 | `ibench report -metrics` | `report.json` içinde kullanılabilen metrik adlarını listeler. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Sahte vLLM sunucusu: streaming, batching yavaşlaması, KV cache, `/metrics`. GPU olmadan aracı denemek için. |
-| `ibench version` | Sürüm. |
+| `ibench version` (`-v`, `--version`) | Sürüm. |
+| `ibench help` (`-h`, `--help`) | Kullanım özeti, çıkış kodu 0. |
+
+`ibench run` çıkış kodları: `0` bitti, `1` ölçüm başarısız/durduruldu veya sonuç dosyası (`-o`, `-html`) yazılamadı, `2` config eksik/geçersiz ya da çıktı dosyası baştan yazılamıyor (hiç istek gönderilmez).
 
 ## Özel rapor
 
@@ -307,6 +310,7 @@ Araç OpenShift'te OAuth arkasında, tek replika olarak çalışır. Aşağıdak
 | `service.yaml` | 8443, service-ca ile serving cert |
 | `route.yaml` | reencrypt |
 | `networkpolicy.yaml` | Sadece 8443 erişilebilir; kimlik doğrulaması olmayan 8080 pod'un içinde kalır |
+| `job-run.yaml` | İsteğe bağlı, kustomization'da değil: ConfigMap + `ibench run` Job'u (aşağıda 9. bölüm) |
 | `demo-mock.yaml` | İsteğe bağlı: `ibench mock` çalıştıran Deployment + Service `ibench-mock` (port 8000), aynı imaj |
 
 `Dockerfile` çok aşamalı: ubi9 go-toolset ile derleme, ubi9 ubi-micro ile çalışma. İmaj yaklaşık 40 MB, root olmayan rastgele UID ile çalışır. `ENTRYPOINT ibench`, `CMD serve`.
@@ -353,6 +357,17 @@ oc rollout status deploy/inference-bench
 
 Deployment, ImageStream tetikleyicisi sayesinde build bitince kendiliğinden yeniden başlar.
 
+Notlar:
+
+- **Küçük yükleme:** `--from-dir=.` dizindeki her şeyi yükler (`.git`, kökteki `ibench` binary'si, `bin/` ile yaklaşık 80 MB). `.dockerignore` yalnızca build sırasında işler, yüklemeyi küçültmez. Yalnızca kaynağı (yaklaşık 2,5 MB) yüklemek için:
+  ```bash
+  git archive --format=tar.gz -o /tmp/ibench-src.tgz HEAD ':(exclude)bin' ':(exclude)docs'
+  oc start-build inference-bench --from-archive=/tmp/ibench-src.tgz --follow
+  ```
+  `oc start-build --from-repo=.` de olur ama commit'lenmiş `bin/` (yaklaşık 30 MB) yine yüklenir.
+- **Sürüm:** `ibench version` çıktısı BuildConfig'teki `VERSION` build arg'ından gelir (`build.yaml`, varsayılan Makefile'daki `VERSION`; ikisini birlikte güncelle, CI kontrol eder). Tek build için: `oc start-build inference-bench --build-arg VERSION=0.3.1 ...`.
+- **Namespace:** İmaj yolu (`deployment.yaml`, `.../inference-bench/inference-bench:latest`) ve oauth-proxy'nin `--openshift-sar` argümanı `inference-bench` namespace'ini sabit yazar. `kustomization.yaml`'daki `namespace:` bunları değiştirmez. Başka bir namespace kullanacaksan bu iki yeri (ve `job-run.yaml`'daki imaj yolunu) elle güncelle.
+
 ### 5. Arayüze gir
 
 ```bash
@@ -385,37 +400,25 @@ Arayüzde endpoint tipi `Service`, name `ibench-mock`, namespace `inference-benc
 
 ### 9. Arayüzsüz çalıştırma (Job, isteğe bağlı)
 
-Aynı imajla `ibench run` çalıştırabilirsin. config'i ConfigMap'e koyup Job'a bağla; çıktıyı PVC'ye yaz:
+Aynı imajla `ibench run` çalıştırabilirsin. Hazır manifest: [`openshift/job-run.yaml`](openshift/job-run.yaml) (ConfigMap + Job). `kustomization.yaml`'a eklenmedi, ihtiyaç olunca elle uygulanır:
 
 ```bash
-oc create configmap ibench-config --from-file=config.json
+# 1. openshift/job-run.yaml içindeki ConfigMap'te endpoint, model ve yükü düzenle
+oc apply --dry-run=client -f openshift/job-run.yaml   # sözdizimi kontrolü
+oc apply -f openshift/job-run.yaml
+oc logs -f job/ibench-run
 ```
 
-```yaml
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: ibench-run
-spec:
-  template:
-    spec:
-      restartPolicy: Never
-      serviceAccountName: inference-bench
-      containers:
-        - name: ibench
-          image: image-registry.openshift-image-registry.svc:5000/inference-bench/inference-bench:latest
-          args: ["run", "-f", "/cfg/config.json", "-o", "/data/run.json", "-html", "/data/report.html"]
-          volumeMounts:
-            - {name: cfg, mountPath: /cfg}
-            - {name: data, mountPath: /data}
-      volumes:
-        - name: cfg
-          configMap: {name: ibench-config}
-        - name: data
-          persistentVolumeClaim: {claimName: inference-bench-data}   # RWO: serve pod başka node'daysa takılabilir, gerekirse ayrı PVC kullan
-```
+Manifestte bilerek şunlar var:
 
-Service/Route/Pod adı çözümlemesi için ServiceAccount'un `inference-bench-resolver` yetkisi olması gerekir; yukarıdaki `serviceAccountName` bunu sağlar.
+- `backoffLimit: 0`: başarısız bir ölçüm kendiliğinden yeniden başlamaz. Varsayılan (6), canlı bir modele 7 kereye kadar yük bindirirdi.
+- `ttlSecondsAfterFinished: 86400`: biten Job ve pod 1 gün sonra silinir, sonuç PVC'de kalır.
+- `resources`: CPU ve bellek için requests == limits; ölçülen gecikmeye komşu pod etkisi karışmaz.
+- Çıktı `/data/runs/ibench-run.json` dosyasına gider. `ibench serve` yalnızca `runs/` dizinindeki dosyaları listeler ve dosya adı run id'si olmalıdır. `ibench run -o` dosya adını (`.json` olmadan) run id'si yapar, bu yüzden sonuç arayüzde görünür. `/data/run.json` gibi PVC köküne yazılan dosya arayüzde görünmez.
+
+Tekrar çalıştırmak için: `oc delete job ibench-run && oc apply -f openshift/job-run.yaml` (sonuç dosyasının üzerine yazılır). Eski sonucu saklamak için Job adını ve `-o` dosya adını değiştir.
+
+Service/Route/Pod adı çözümlemesi için ServiceAccount'un `inference-bench-resolver` yetkisi olması gerekir; manifestteki `serviceAccountName` bunu sağlar. PVC `ReadWriteOnce` olduğu için Job pod'u serve pod'uyla aynı node'da çalışmalıdır; değilse pod `Pending` kalır, gerekirse ayrı PVC kullan.
 
 ### En az yetki
 

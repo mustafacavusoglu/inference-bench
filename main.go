@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -49,9 +51,11 @@ const usage = `ibench — Inference Bench
                                                           benchmark each, write comparison.html + summary.json
   ibench report run.json [run2.json ...] > report.html    one run, or a comparison
   ibench report -f report.json > report.html              custom report: chosen run files and metrics
+  ibench report [-o report.html] ...                      write to a file instead of stdout
   ibench report -metrics                                  list the metric names for report.json
   ibench mock   [-addr :8000] [-model mock-model] [-speed 1]   fake vLLM server for demos/tests
-  ibench version
+  ibench version                                          (also -v, --version)
+  ibench help                                             (also -h, --help)
 
 API key for "run": "endpoint.api_key" in the config or IBENCH_API_KEY env.
 Extra headers for "run": "endpoint.headers": {"X-Name": "value"}; ${VAR} in a value is read from the env.
@@ -89,8 +93,9 @@ func main() {
 	case "report":
 		spec := fs.String("f", "", "report file: title, run files, metrics (see README)")
 		list := fs.Bool("metrics", false, "list the metric names for a report file")
+		out := fs.String("o", "", "write the report to this file (default stdout)")
 		fs.Parse(os.Args[2:])
-		os.Exit(reportCLI(*spec, *list, fs.Args()))
+		os.Exit(reportCLI(*spec, *list, *out, fs.Args()))
 	case "mock":
 		addr := fs.String("addr", ":8000", "listen address")
 		model := fs.String("model", "mock-model", "model id")
@@ -98,8 +103,10 @@ func main() {
 		fs.Parse(os.Args[2:])
 		log.Printf("ibench mock %q on %s (speed %g)", *model, *addr, *speed)
 		log.Fatal(http.ListenAndServe(*addr, newMock(*model, *speed).handler()))
-	case "version":
+	case "version", "-v", "--version":
 		fmt.Println(version)
+	case "help", "-h", "--help":
+		fmt.Print(usage)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -142,7 +149,7 @@ func sweepCLI(cfgPath, out string) int {
 	return 1
 }
 
-func reportCLI(spec string, list bool, files []string) int {
+func reportCLI(spec string, list bool, out string, files []string) int {
 	if list {
 		fmt.Print(metricList())
 		return 0
@@ -171,11 +178,33 @@ func reportCLI(spec string, list bool, files []string) int {
 		log.Print(err)
 		return 2
 	}
-	os.Stdout.Write(renderReportView(runs, view))
+	html := renderReportView(runs, view)
+	if out == "" {
+		os.Stdout.Write(html)
+		return 0
+	}
+	if err := os.WriteFile(out, html, 0o644); err != nil {
+		log.Print("rapor yazılamadı: ", err)
+		return 1
+	}
 	return 0
 }
 
+// checkWritable fails early when path cannot be created, so a long run does not end in a lost result.
+func checkWritable(path string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".ibench-yazma-denemesi-*")
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return os.Remove(f.Name())
+}
+
 func runCLI(cfgPath, out, html string) int {
+	if cfgPath == "" {
+		log.Print("config dosyası gerekli: -f config.json")
+		return 2
+	}
 	b, err := os.ReadFile(cfgPath)
 	if err != nil {
 		log.Print("config: ", err)
@@ -196,8 +225,20 @@ func runCLI(cfgPath, out, html string) int {
 	id := newRunID()
 	if out == "" {
 		out = "run-" + id + ".json"
+	} else if base := strings.TrimSuffix(filepath.Base(out), ".json"); safeID.MatchString(base) {
+		id = base // serve lists a run file only when its name equals its id (-o /data/runs/<id>.json)
 	}
-	rn := NewRunner(id, cfg, envOr("DATA_DIR", "ibench-data"), saveRun(out))
+	for _, p := range []string{out, html} {
+		if p == "" {
+			continue
+		}
+		if err := checkWritable(p); err != nil {
+			log.Printf("çıktı dosyası yazılamıyor: %v", err)
+			return 2
+		}
+	}
+	var saveErr error
+	rn := NewRunner(id, cfg, envOr("DATA_DIR", "ibench-data"), saveRunTo(out, &saveErr))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	done := make(chan struct{})
@@ -243,9 +284,14 @@ func runCLI(cfgPath, out, html string) int {
 		log.Print("uyarı: ", w)
 	}
 	log.Printf("durum: %s → %s", r.Status, out)
+	code := 0
+	if saveErr != nil {
+		code = 1 // the last save failed: the run file is missing or stale
+	}
 	if html != "" {
 		if err := os.WriteFile(html, renderReport([][]byte{r.JSON()}), 0o644); err != nil {
-			log.Print(err)
+			log.Print("html rapor yazılamadı: ", err)
+			code = 1
 		}
 	}
 	if r.Status != "done" {
@@ -254,5 +300,5 @@ func runCLI(cfgPath, out, html string) int {
 		}
 		return 1
 	}
-	return 0
+	return code
 }

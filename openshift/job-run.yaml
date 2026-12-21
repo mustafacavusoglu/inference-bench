@@ -1,0 +1,59 @@
+# Headless benchmark as a one-off Job (run on demand; NOT part of kustomization.yaml).
+#
+#   1. Edit the endpoint / model / load in the ConfigMap below.
+#   2. oc apply -f openshift/job-run.yaml
+#   3. oc logs -f job/ibench-run
+#   4. Open the UI: the run is listed as "ibench-run" (file /data/runs/ibench-run.json).
+#
+# To run again: oc delete job ibench-run && oc apply -f openshift/job-run.yaml
+# (the result file is overwritten). To keep the old result, change the Job name below AND the -o file name:
+# the run file name (without .json) becomes the run id, and the UI lists a run only when it lives in /data/runs.
+#
+# Dry-run check: oc apply --dry-run=client -f openshift/job-run.yaml   (add --dry-run=server for a real validation)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ibench-run-config
+data:
+  config.json: |
+    {
+      "name": "ibench-run",
+      "endpoint": { "type": "service", "name": "ibench-mock", "namespace": "inference-bench", "port": 8000, "scheme": "http" },
+      "model": "",
+      "dataset": { "type": "synthetic", "input_tokens": 512, "output_tokens": 256 },
+      "load": { "mode": "concurrency", "levels": [1, 2, 4, 8, 16, 32, 64], "requests_per_stage": 100 },
+      "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+    }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ibench-run
+spec:
+  # A failed benchmark must not start again by itself: the default (6) would load a live model up to 7 times.
+  backoffLimit: 0
+  # Delete the finished Job and its pod after 1 day (the result stays on the PVC).
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: inference-bench   # has the resolver role for service/route/pod endpoints
+      containers:
+        - name: ibench
+          image: image-registry.openshift-image-registry.svc:5000/inference-bench/inference-bench:latest
+          # /data/runs/<id>.json is where `ibench serve` looks; the file name is the run id.
+          args: ["run", "-f", "/cfg/config.json", "-o", "/data/runs/ibench-run.json"]
+          env:
+            - {name: DATA_DIR, value: /data}
+          resources:
+            # requests == limits: fixed CPU and memory, no noisy-neighbour effect on the measured latency
+            requests: {cpu: "2", memory: 1Gi}
+            limits: {cpu: "2", memory: 1Gi}
+          volumeMounts:
+            - {name: cfg, mountPath: /cfg, readOnly: true}
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: cfg
+          configMap: {name: ibench-run-config}
+        - name: data
+          persistentVolumeClaim: {claimName: inference-bench-data}   # RWO: the Job pod must run on the node of the serve pod

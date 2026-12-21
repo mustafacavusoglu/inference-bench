@@ -5,3 +5,6 @@ docs
 tools
 openshift
 *.md
+bin
+.github
+.claude
