@@ -17,6 +17,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -197,7 +198,28 @@ func (s *server) routes() http.Handler {
 	})
 	mux.HandleFunc("GET /api/datasets", s.datasets)
 	mux.HandleFunc("POST /api/datasets", s.upload)
-	return requireToken(mux, os.Getenv("IBENCH_TOKEN"))
+	return sameOrigin(requireToken(mux, os.Getenv("IBENCH_TOKEN")))
+}
+
+// sameOrigin refuses state-changing browser requests from another origin. SameSite cookies do not stop
+// this on OpenShift: every Route under *.apps.<cluster> is the same site. API clients (curl) send
+// neither Sec-Fetch-Site nor Origin and are not affected.
+func sameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			site, origin := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin")
+			cross := site != "" && site != "same-origin" && site != "none"
+			if site == "" && origin != "" {
+				u, err := url.Parse(origin)
+				cross = err != nil || (u.Host != r.Host && u.Host != r.Header.Get("X-Forwarded-Host"))
+			}
+			if cross {
+				fail(w, 403, "başka bir siteden gelen istek reddedildi")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) resolve(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +233,10 @@ func (s *server) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateHeaders(req.Endpoint.Headers); err != nil {
 		fail(w, 400, err.Error())
+		return
+	}
+	if ep := req.Endpoint; (ep.Scheme != "http" && ep.Scheme != "https") || ep.Port < 1 || ep.Port > 65535 {
+		fail(w, 400, "endpoint.scheme http | https, endpoint.port 1-65535 olmalı")
 		return
 	}
 	if err := checkNamespace(req.Endpoint); err != nil {
@@ -281,7 +307,7 @@ func (s *server) list(w http.ResponseWriter, _ *http.Request) {
 		}
 		var r Run
 		json.Unmarshal(run.JSON(), &r) // consistent snapshot of a possibly-running run
-		it := item{ID: r.ID, Name: r.Name, Status: r.Status, Created: r.Created, Owner: r.Owner, Model: r.Config.Model,
+		it := item{ID: strings.TrimSuffix(filepath.Base(f), ".json"), Name: r.Name, Status: r.Status, Created: r.Created, Owner: r.Owner, Model: r.Config.Model,
 			StagesDone: len(r.Stages), StagesTotal: len(r.Config.Load.Levels)}
 		if r.Resolved != nil {
 			it.Model = r.Resolved.Model
@@ -430,7 +456,7 @@ func requireToken(next http.Handler, token string) http.Handler {
 		if t := r.URL.Query().Get("token"); p == "/" && t != "" {
 			if subtle.ConstantTimeCompare(hash(t), want) == 1 {
 				http.SetCookie(w, &http.Cookie{Name: "ibench_token", Value: string(want), Path: "/", MaxAge: 30 * 86400,
-					HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+					HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteStrictMode})
 			}
 			http.Redirect(w, r, "/", http.StatusSeeOther) // drop the token from the address bar
 			return

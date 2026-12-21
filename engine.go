@@ -439,7 +439,7 @@ func resolve(ctx context.Context, ep Endpoint) (root, metrics string, err error)
 
 func newClient(ep Endpoint, maxConns int, timeout time.Duration) *http.Client {
 	tr := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
+		Proxy:               proxyDenyMetadata,
 		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: denyMetadata}).DialContext,
 		MaxIdleConns:        0,
 		MaxIdleConnsPerHost: maxConns + 16,
@@ -456,14 +456,45 @@ var ec2Metadata6 = netip.MustParseAddr("fd00:ec2::254")
 
 // denyMetadata refuses link-local targets (cloud metadata 169.254.169.254, fe80::/10) and AWS's IPv6
 // metadata address. It runs at connect time, so a host name that resolves there is caught too.
+var nat64 = netip.MustParsePrefix("64:ff9b::/96")
+
+func metadataIP(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	if nat64.Contains(ip) { // 64:ff9b::a9fe:a9fe is 169.254.169.254 through NAT64
+		b := ip.As16()
+		ip = netip.AddrFrom4([4]byte(b[12:]))
+	}
+	return ip.IsLinkLocalUnicast() || ip == ec2Metadata6
+}
+
 func denyMetadata(_, address string, _ syscall.RawConn) error {
 	host, _, _ := net.SplitHostPort(address)
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if ip = ip.Unmap().WithZone(""); ip.IsLinkLocalUnicast() || ip == ec2Metadata6 {
-			return fmt.Errorf("%s: bağlantı-yerel/metadata adresine istek engellendi", host)
-		}
+	if ip, err := netip.ParseAddr(host); err == nil && metadataIP(ip) {
+		return fmt.Errorf("%s: bağlantı-yerel/metadata adresine istek engellendi", host)
 	}
 	return nil
+}
+
+// proxyDenyMetadata: with HTTP(S)_PROXY the dial goes to the proxy, so denyMetadata never sees the target.
+// Check the target host (and what it resolves to) before the request is handed to the proxy.
+var envProxy = http.ProxyFromEnvironment // reads the env once per process; tests replace it
+
+func proxyDenyMetadata(r *http.Request) (*url.URL, error) {
+	p, err := envProxy(r)
+	if p == nil || err != nil {
+		return p, err
+	}
+	host := r.URL.Hostname()
+	ips, _ := net.DefaultResolver.LookupNetIP(r.Context(), "ip", host)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = append(ips, ip)
+	}
+	for _, ip := range ips {
+		if metadataIP(ip) {
+			return nil, fmt.Errorf("%s: bağlantı-yerel/metadata adresine istek engellendi", host)
+		}
+	}
+	return p, nil
 }
 
 // reqAuth is what every request to the endpoint carries: the bearer key and the user's extra headers.
@@ -1392,6 +1423,7 @@ func (rn *Runner) setupPrometheus(ctx context.Context) string {
 		rn.promToken = p.Token
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: denyMetadata}).DialContext
+		tr.Proxy = proxyDenyMetadata
 		rn.prom = &http.Client{Transport: tr, Timeout: 15 * time.Second}
 	}
 	res, err := rn.promQuery(ctx, "/api/v1/query", url.Values{"query": {fmt.Sprintf("count(DCGM_FI_DEV_GPU_UTIL{%s})", p.GPUSelector)}})

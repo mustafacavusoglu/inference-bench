@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,4 +183,53 @@ func do(s *server, method, path, body string, h http.Header) *httptest.ResponseR
 	w := httptest.NewRecorder()
 	s.routes().ServeHTTP(w, r)
 	return w
+}
+
+func TestSameOriginGuard(t *testing.T) {
+	h := sameOrigin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	for _, c := range []struct {
+		method, site, origin string
+		want                 int
+	}{
+		{"POST", "same-site", "", 403}, // another Route under *.apps.<cluster>
+		{"POST", "cross-site", "", 403},
+		{"POST", "", "http://evil.apps.example", 403}, // older browsers: Origin only
+		{"POST", "same-origin", "http://ibench.apps.example", 204},
+		{"POST", "", "", 204}, // curl / API clients
+		{"DELETE", "", "http://ibench.apps.example", 204},
+		{"GET", "cross-site", "", 204},
+	} {
+		r := httptest.NewRequest(c.method, "http://ibench.apps.example/api/runs", nil)
+		if c.site != "" {
+			r.Header.Set("Sec-Fetch-Site", c.site)
+		}
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != c.want {
+			t.Errorf("%s site=%q origin=%q: %d, want %d", c.method, c.site, c.origin, w.Code, c.want)
+		}
+	}
+}
+
+func TestMetadataIPForms(t *testing.T) {
+	for _, s := range []string{"169.254.169.254", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "fd00:ec2::254", "fe80::1"} {
+		if !metadataIP(netip.MustParseAddr(s)) {
+			t.Error("not blocked:", s)
+		}
+	}
+	for _, s := range []string{"127.0.0.1", "10.0.0.5", "64:ff9b::a00:5"} {
+		if metadataIP(netip.MustParseAddr(s)) {
+			t.Error("blocked:", s)
+		}
+	}
+	old := envProxy
+	defer func() { envProxy = old }()
+	envProxy = func(*http.Request) (*url.URL, error) { return url.Parse("http://127.0.0.1:1") }
+	r := httptest.NewRequest("GET", "http://169.254.169.254/latest", nil)
+	if _, err := proxyDenyMetadata(r); err == nil {
+		t.Error("metadata target through a proxy must be refused")
+	}
 }
