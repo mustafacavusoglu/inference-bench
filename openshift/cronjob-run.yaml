@@ -1,0 +1,67 @@
+# Nightly benchmark as a CronJob (NOT part of kustomization.yaml). Same pattern as job-run.yaml.
+#
+#   1. Edit the endpoint / model / load in the ConfigMap below, and the schedule.
+#   2. oc apply -f openshift/cronjob-run.yaml
+#   3. Every night a new run appears in the UI: /data/runs/nightly-<date>-<time>-<rand>.json.
+#      ibench run replaces "{id}" in the -o file name with a new run id (20261222-013000-ab12), and the
+#      file name (without .json) becomes the run id, so the UI lists every night as its own run.
+#   4. GET /metrics of `ibench serve` exports the newest nightly result (see servicemonitor.yaml).
+#
+# Run one now: oc create job --from=cronjob/ibench-nightly ibench-nightly-manual
+# Dry-run check: oc apply --dry-run=client -f openshift/cronjob-run.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ibench-nightly-config
+data:
+  config.json: |
+    {
+      "name": "nightly",
+      "labels": { "schedule": "nightly" },
+      "endpoint": { "type": "service", "name": "ibench-mock", "namespace": "inference-bench", "port": 8000, "scheme": "http" },
+      "model": "",
+      "dataset": { "type": "synthetic", "input_tokens": 512, "output_tokens": 256 },
+      "load": { "mode": "concurrency", "levels": [1, 2, 4, 8, 16, 32, 64], "requests_per_stage": 100 },
+      "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+    }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ibench-nightly
+spec:
+  schedule: "17 1 * * *"          # 01:17 every night (cluster time zone, or set timeZone below)
+  # timeZone: Europe/Istanbul
+  concurrencyPolicy: Forbid        # never two benchmarks at once: they would change each other's results
+  startingDeadlineSeconds: 3600    # a missed night (cluster down) starts at most 1 hour late, else it is skipped
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # A failed benchmark must not start again by itself: the default (6) would load a live model up to 7 times.
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: inference-bench   # has the resolver role for service/route/pod endpoints
+          containers:
+            - name: ibench
+              image: image-registry.openshift-image-registry.svc:5000/inference-bench/inference-bench:latest
+              args: ["run", "-f", "/cfg/config.json", "-o", "/data/runs/nightly-{id}.json"]
+              env:
+                - {name: DATA_DIR, value: /data}
+                # - name: IBENCH_API_KEY            # token-protected endpoint
+                #   valueFrom: {secretKeyRef: {name: model-token, key: token}}
+              resources:
+                # requests == limits: fixed CPU and memory, no noisy-neighbour effect on the measured latency
+                requests: {cpu: "2", memory: 1Gi}
+                limits: {cpu: "2", memory: 1Gi}
+              volumeMounts:
+                - {name: cfg, mountPath: /cfg, readOnly: true}
+                - {name: data, mountPath: /data}
+          volumes:
+            - name: cfg
+              configMap: {name: ibench-nightly-config}
+            - name: data
+              persistentVolumeClaim: {claimName: inference-bench-data}   # RWO: the pod must run on the node of the serve pod

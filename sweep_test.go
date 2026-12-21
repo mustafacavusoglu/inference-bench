@@ -75,7 +75,7 @@ func TestRunArgs(t *testing.T) {
 	v := SweepVariant{Name: "v", Args: []string{"--max-num-seqs", "64"}}
 	got := strings.Join(s.runArgs(v), " ")
 	want := "run -d --name c1 --device nvidia.com/gpu=all -p 8123:8000 -v /m:/model:ro --ipc=host img --model /model " +
-		"--served-model-name N --host 0.0.0.0 --port 8000 --max-num-seqs 999 --max-num-seqs 64"
+		"--served-model-name N --host 0.0.0.0 --port 8000 --max-num-seqs 64"
 	if got != want {
 		t.Fatalf("podman:\n got %s\nwant %s", got, want)
 	}

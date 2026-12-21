@@ -1,0 +1,38 @@
+# OPTIONAL write permission for `ibench sweep` with "runtime": "openshift" (NOT in kustomization.yaml).
+#
+# The sweep patches the args of ONE vLLM InferenceService or Deployment for each variant and puts the
+# original args back at the end. That needs get + patch on the resource; the default RBAC (rbac.yaml)
+# is read-only on purpose. The admin applies this Role in each model namespace where a sweep may run,
+# and deletes it afterwards:
+#
+#   oc apply  -n <model-ns> -f openshift/rbac-sweep.yaml
+#   oc delete -n <model-ns> -f openshift/rbac-sweep.yaml      # when the sweep is done
+#
+# Least privilege: write the name of the one resource into resourceNames (uncomment below).
+# The subject is the ServiceAccount inference-bench/inference-bench (the pod or Job that runs `ibench sweep`).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: inference-bench-sweep
+rules:
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["inferenceservices"]
+    verbs: ["get", "patch"]
+    # resourceNames: ["my-model"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "patch"]
+    # resourceNames: ["my-vllm"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: inference-bench-sweep
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: inference-bench-sweep
+subjects:
+  - kind: ServiceAccount
+    name: inference-bench
+    namespace: inference-bench

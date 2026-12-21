@@ -1,0 +1,83 @@
+# EXAMPLE: scrape GET /metrics of `ibench serve` with OpenShift user workload monitoring
+# (NOT in kustomization.yaml; needs enableUserWorkload: true in the cluster-monitoring-config ConfigMap).
+#
+# Gauges (newest finished run per name + model), labels {run, name, model, <run labels>}:
+#   ibench_slo_capacity_level, ibench_out_tok_per_s_at_slo, ibench_peak_out_tok_per_s,
+#   ibench_ttft_p95_ms_at_slo, ibench_run_timestamp_seconds
+#
+# Port 8080 is not reachable from outside the pod (NetworkPolicy), so Prometheus scrapes through
+# oauth-proxy on 8443 with a bearer token. oauth-proxy accepts a bearer token only on the paths in
+# --openshift-delegate-urls. Add this argument to the oauth-proxy container in deployment.yaml:
+#
+#   - '--openshift-delegate-urls={"/metrics":{"namespace":"inference-bench","resource":"services","verb":"get"}}'
+#
+# The token below belongs to the ServiceAccount ibench-metrics-reader. It may "get services" in this
+# namespace (the check above) and nothing else.
+#
+# Outside OpenShift (no oauth-proxy, IBENCH_TOKEN set): scrape port 8080 with a Bearer credential that holds
+# IBENCH_TOKEN. With neither IBENCH_TOKEN nor oauth-proxy, /metrics needs no token.
+#
+#   oc apply -n inference-bench -f openshift/servicemonitor.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ibench-metrics-reader
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ibench-metrics-reader-token
+  annotations:
+    kubernetes.io/service-account.name: ibench-metrics-reader
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ibench-metrics-reader
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ibench-metrics-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ibench-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: ibench-metrics-reader
+    namespace: inference-bench
+---
+# service-ca writes its CA bundle into this ConfigMap, so Prometheus can verify the serving cert of 8443
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ibench-service-ca
+  annotations:
+    service.beta.openshift.io/inject-cabundle: "true"
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: inference-bench
+spec:
+  selector:
+    matchLabels:
+      app: inference-bench   # the label on service.yaml
+  endpoints:
+    - port: https
+      scheme: https
+      path: /metrics
+      interval: 5m           # the values change only when a run finishes
+      authorization:
+        type: Bearer
+        credentials: {name: ibench-metrics-reader-token, key: token}
+      tlsConfig:
+        serverName: inference-bench.inference-bench.svc
+        ca:
+          configMap: {name: ibench-service-ca, key: service-ca.crt}

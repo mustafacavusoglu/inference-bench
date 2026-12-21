@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -98,7 +99,11 @@ type reportSpec struct {
 	Title   string    `json:"title"`
 	Runs    []specRun `json:"runs"`
 	Metrics []string  `json:"metrics"`
+	// Sections: render order of the custom report (reportSections); empty = summary, charts, table.
+	Sections []string `json:"sections"`
 }
+
+var reportSections = []string{"summary", "charts", "table", "insights", "timeline", "kpis"}
 
 // specRun is "run.json" or {"file": "run.json", "name": "label in the report"}.
 type specRun struct {
@@ -160,9 +165,10 @@ func loadReportSpec(path string) (runs [][]byte, view []byte, err error) {
 		return nil, nil, fmt.Errorf("%s: runs 1–%d dosya olmalı (%d verildi)", path, maxReportRuns, len(sp.Runs))
 	}
 	v := struct {
-		Title   string      `json:"title"`
-		Names   []string    `json:"names"`
-		Metrics []metricDef `json:"metrics"`
+		Title    string      `json:"title"`
+		Names    []string    `json:"names"`
+		Metrics  []metricDef `json:"metrics"`
+		Sections []string    `json:"sections,omitempty"`
 	}{Title: sp.Title, Metrics: []metricDef{}}
 	for _, r := range sp.Runs {
 		if r.File == "" {
@@ -191,6 +197,17 @@ func loadReportSpec(path string) (runs [][]byte, view []byte, err error) {
 		seen[k] = true
 		v.Metrics = append(v.Metrics, m)
 	}
+	seenSec := map[string]bool{}
+	for _, k := range sp.Sections {
+		if !slices.Contains(reportSections, k) {
+			return nil, nil, fmt.Errorf("%s: bilinmeyen bölüm %q (geçerli: %s)", path, k, strings.Join(reportSections, ", "))
+		}
+		if seenSec[k] {
+			return nil, nil, fmt.Errorf("%s: bölüm iki kez yazılmış: %q", path, k)
+		}
+		seenSec[k] = true
+	}
+	v.Sections = sp.Sections
 	view, err = json.Marshal(v)
 	return runs, view, err
 }

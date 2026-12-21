@@ -60,6 +60,8 @@ spec:
             - --tls-key=/etc/tls/private/tls.key
             - --cookie-secret-file=/etc/proxy/secrets/session_secret
             - --skip-auth-regex=^/healthz$
+            # Prometheus scrape of /metrics with a bearer token (see servicemonitor.yaml):
+            # - '--openshift-delegate-urls={"/metrics":{"namespace":"inference-bench","resource":"services","verb":"get"}}'
           ports:
             - containerPort: 8443
               name: https

@@ -97,3 +97,28 @@ func TestReportNoScriptBreakout(t *testing.T) {
 		t.Fatal("string in a numeric stage field must be rejected")
 	}
 }
+
+func TestReportSections(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.json": strings.Replace(testRun, "%s", "a", 1)})
+	load := func(body string) (string, error) {
+		p := filepath.Join(dir, "r.json")
+		os.WriteFile(p, []byte(body), 0o644)
+		_, view, err := loadReportSpec(p)
+		return string(view), err
+	}
+	view, err := load(`{"runs":["a.json"],"sections":["kpis","insights","summary"]}`)
+	if err != nil || !strings.Contains(view, `"sections":["kpis","insights","summary"]`) {
+		t.Fatalf("valid subset: %v %s", err, view)
+	}
+	for _, body := range []string{`{"runs":["a.json"]}`, `{"runs":["a.json"],"sections":[]}`} {
+		if view, err = load(body); err != nil || strings.Contains(view, "sections") {
+			t.Fatalf("omitted/empty sections: %v %s", err, view)
+		}
+	}
+	if _, err = load(`{"runs":["a.json"],"sections":["summary","chart"]}`); err == nil || !strings.Contains(err.Error(), `bilinmeyen bölüm "chart" (geçerli: summary, charts, table, insights, timeline, kpis)`) {
+		t.Errorf("unknown section: %v", err)
+	}
+	if _, err = load(`{"runs":["a.json"],"sections":["table","table"]}`); err == nil {
+		t.Error("duplicate section must be rejected")
+	}
+}

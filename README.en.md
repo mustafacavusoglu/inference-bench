@@ -92,7 +92,7 @@ Notes:
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web UI + API. The `DATA_DIR` environment variable also works. Runs are stored as JSON under the data dir (a PVC on OpenShift). |
 | `ibench run -f config.json [-o run.json] [-html report.html]` | Headless run (CI or an OpenShift Job). Prints a per-level summary table. |
 | `ibench run -f multi.json [-o outdir]` | When the config has `targets`: one run per target (one after another, or all at once with `"parallel": true`), `summary.json` + `comparison.html`. See [Multi-target runs](#multi-target-runs). |
-| `ibench sweep -f sweep.json [-o outdir]` | Start the server in podman/docker once per flag variant, benchmark each, write `comparison.html` + `summary.json`. See [Server parameter sweep](#server-parameter-sweep). |
+| `ibench sweep -f sweep.json [-o outdir]` | Start the server in podman/docker once per flag variant (or patch the args of an OpenShift InferenceService/Deployment), benchmark each, write `comparison.html` + `summary.json`. See [Server parameter sweep](#server-parameter-sweep). |
 | `ibench report [-o report.html] run1.json [run2.json ...]` | One report, or a comparison report when you pass several files. Without `-o` it writes to stdout (`> report.html` also works). |
 | `ibench report -f report.json > report.html` | Custom report: which run files and which metrics. See [Custom report](#custom-report). |
 | `ibench report -metrics` | Lists the metric names you can use in `report.json`. |
@@ -101,6 +101,8 @@ Notes:
 | `ibench help` (`-h`, `--help`) | Usage summary, exit code 0. |
 
 Exit codes of `ibench run`: `0` done, `1` the benchmark failed or was stopped, or a result file (`-o`, `-html`) could not be written, `2` the config is missing or not valid, or an output file is not writable from the start (no request is sent).
+
+`{id}` in the `-o` file name becomes a new run id (`20261222-011700-ab12`): `-o /data/runs/nightly-{id}.json` writes a new file for every scheduled run, and its name is the run id that `ibench serve` lists.
 
 ## Custom report
 
@@ -124,7 +126,11 @@ To customise the report, write the run files and the metrics you want to see int
 
 - `runs`: 1–8 run files. A plain file name or `{"file", "name"}`; `name` changes the label in the report. Relative paths are relative to the folder of `report.json`.
 - `metrics`: one chart over load per metric (one line per model) and one column in the per-level table. TTFT/TPOT percentiles get the SLO line; a p95 above the SLO is red in the table. Leave it empty to get the standard report or comparison (only the title and labels change).
-- An unknown field, or an unknown or repeated metric, is an error (exit code 2).
+- `sections`: which parts the custom report shows and in which order: `summary`, `charts`, `table`, `insights`, `timeline`, `kpis` (for example `["kpis", "insights", "charts", "timeline"]` brings the KPI tiles, insights and timeline back for a single run). Omitted: `summary`, `charts`, `table`.
+- A metric that no stage of any run has (for example `server.*` when vLLM `/metrics` was not reachable, `gpu.*` without Prometheus) is listed in a warning box at the top, and its chart is left out.
+- An unknown field, an unknown or repeated metric or section is an error (exit code 2).
+- When the runs have different SLOs, the comparison and custom-report charts draw each run's own SLO line in its colour.
+- Every table has "CSV indir" (CSV download, UTF-8 with BOM) and "Markdown kopyala" (copy as Markdown) buttons. They work offline in the browser; printing hides them.
 
 ## Multi-target runs
 
@@ -193,6 +199,31 @@ cp sweep.example.json sweep.json     # set server.model_path (the model folder o
 - A variant that fails to start (out of memory, port in use, timeout) is recorded with the container log tail and the sweep continues. Ctrl+C stops the sweep and removes the container.
 - Stop any server that already holds the GPU or the port first. The sweep removes a leftover container with the same `name` before each start.
 - `ibench` must run on the host that has the GPU, so the local GPU telemetry in the report works.
+- A JSON boolean in `matrix` is a switch: `{"--enable-prefix-caching": [true, false]}` gives `--enable-prefix-caching` and a variant without the flag (it is also taken out of `base_args`). vLLM turns some switches on by default (prefix caching in V1); with `"negate_false": true` in `server`, `false` becomes `--no-enable-prefix-caching`. A hand-written variant can take flags out of `base_args` with `"unset": ["--flag"]`.
+- A flag in a variant replaces the same flag in `base_args` (also written as `--flag=value`, `--no-flag` or with `_`).
+- Exit code: `0` only when every variant is `done`; `1` when a variant failed or was stopped (or the original args could not be restored in OpenShift); `2` for an invalid config.
+
+### OpenShift runtime
+
+With `"runtime": "openshift"` the sweep does not start a container. It patches the args of the vLLM container of an existing InferenceService or Deployment for each variant, waits for the rollout, benchmarks the endpoint in `bench`, and at the end puts the original args back (also after a failed variant, a timeout or Ctrl+C).
+
+```json
+{
+  "server": { "runtime": "openshift", "kind": "InferenceService", "name": "qwen", "namespace": "models",
+              "ready_timeout_s": 900 },
+  "matrix": { "--max-num-seqs": [64, 128], "--enable-prefix-caching": [true, false] },
+  "bench": { "endpoint": { "type": "service", "name": "qwen-predictor", "namespace": "models", "port": 80 },
+             "load": { "levels": [1, 16, 64] } }
+}
+```
+
+- `kind`: `InferenceService` or `Deployment`. `container`: the vLLM container. Default: for an InferenceService `spec.predictor.model.args` (the usual ServingRuntime setup) or the container `kserve-container` in `spec.predictor.containers`; for a Deployment the only container (name it when there are more).
+- Args are changed with a JSON patch through the Kubernetes API with the ServiceAccount token (in a pod only). The patch first checks the container name, so it never changes another container. `base_args` and the variant args replace the same flags in the deployed args; other flags stay.
+- Ready means: Deployment: the new generation is observed and all replicas are updated and available (fails at once on `ProgressDeadlineExceeded`). InferenceService: the `Ready` condition of the new generation is `True`. `ready_timeout_s` limits the wait.
+- `bench.endpoint` is required; `server.model_name` is optional (default: `bench.model`, or the first model of `/v1/models`). `IBENCH_API_KEY` and `${VAR}` in headers work as in `ibench run`.
+- The original args are logged at the start. If the process is killed (SIGKILL, node loss) before the end, put them back by hand.
+- Permission: get + patch on that one resource. It is NOT in the default RBAC; the admin applies [`openshift/rbac-sweep.yaml`](openshift/rbac-sweep.yaml) in the model namespace (`resourceNames` for one resource) and deletes it afterwards. Run the sweep as a Job in the `inference-bench` namespace with that ServiceAccount.
+- Each variant restarts the model: plan for the downtime of a live model.
 
 ## Endpoint types
 
@@ -370,7 +401,7 @@ The tool runs on OpenShift behind OAuth as a single replica. The steps below go 
 |---|---|
 | `openshift/kustomization.yaml` | namespace `inference-bench`, collects the resources below |
 | `serviceaccount.yaml` | ServiceAccount with the OAuth redirect annotation |
-| `rbac.yaml` | `inference-bench-resolver` ClusterRole (get/list on pods, services, routes) + ClusterRoleBinding; binding to `cluster-monitoring-view`; `system:auth-delegator` for oauth-proxy |
+| `rbac.yaml` | `inference-bench-resolver` ClusterRole (get/list on pods, services, routes, KServe inferenceservices; read only) + ClusterRoleBinding; binding to `cluster-monitoring-view`; `system:auth-delegator` for oauth-proxy |
 | `pvc.yaml` | 2Gi, RWO. Run history lives here |
 | `build.yaml` | ImageStream + BuildConfig (Binary source, Docker strategy) |
 | `deployment.yaml` | `ibench serve` (8080) + oauth-proxy sidecar (8443); `Recreate`, 1 replica |
@@ -379,6 +410,10 @@ The tool runs on OpenShift behind OAuth as a single replica. The steps below go 
 | `networkpolicy.yaml` | Only 8443 is reachable; the unauthenticated 8080 stays pod-local |
 | `job-run.yaml` | Optional, not in the kustomization: ConfigMap + `ibench run` Job (section 9 below) |
 | `demo-mock.yaml` | Optional: Deployment + Service `ibench-mock` (port 8000) running `ibench mock`, same image |
+| `cronjob-run.yaml` | Optional: nightly `ibench run` CronJob (section 10) |
+| `tekton-task.yaml` | Optional: Tekton Task `ibench-run` for pipelines (section 10) |
+| `servicemonitor.yaml` | Optional example: ServiceMonitor + reader ServiceAccount for `GET /metrics` (section 11) |
+| `rbac-sweep.yaml` | Optional, per model namespace: get + patch on InferenceServices/Deployments for `ibench sweep` with `runtime: openshift` |
 
 The `Dockerfile` is multi-stage: build on ubi9 go-toolset, run on ubi9 ubi-micro. The image is about 40 MB and runs as a non-root arbitrary UID. `ENTRYPOINT ibench`, `CMD serve`.
 
@@ -455,6 +490,7 @@ In the UI choose endpoint type `Service`, name `ibench-mock`, namespace `inferen
 
 - **OpenShift AI / KServe vLLM ServingRuntime:** the Service is usually named `<isvc-name>-predictor`. For RawDeployment the port is 80; check with `oc get svc -n <ns>`. Alternatively use the Route type and enter the Route name.
 - **Token-protected endpoint:** put the token into the "API key" field. `oc create token <sa> -n <ns>` or the model's token secret both work.
+- **Pick from the cluster:** "Kümeden seç" (pick from the cluster) in the form lists the InferenceServices (name, URL, ready), and the Services and Routes that look like model servers (names, labels, annotations or port names with `vllm`, `predictor`, `openai`, `kserve`, `llm`, `model`, `serving`) in the namespace of the form, or in every `IBENCH_NAMESPACES` namespace when it is empty. Choosing one fills the endpoint fields. API: `GET /api/discover?namespace=<ns>`. It works only in the pod (ServiceAccount token); a permission that is missing for one kind is a warning.
 - **LiteLLM:** type `litellm`; enter url, model name and key. Server metrics do not come through LiteLLM; to get them, set "metrics URL" to `http://<vllm-svc>.<ns>.svc.cluster.local:<port>/metrics`.
 
 ### 8. GPU telemetry
@@ -472,7 +508,7 @@ In the UI choose endpoint type `Service`, name `ibench-mock`, namespace `inferen
 |---|---|
 | `IBENCH_BEHIND_PROXY=1` | Set in `deployment.yaml`. The run owner is taken from `X-Forwarded-User` (oauth-proxy `--pass-user-headers`) and shown in the history list. Only the owner, or a user in `IBENCH_ADMINS`, can stop or delete the run. A run without owner (local use) can be changed by anyone. Safe only because the Service and the NetworkPolicy expose the proxy port 8443 alone; do not expose 8080. |
 | `IBENCH_ADMINS=a,b` | Users who can stop/delete any run. |
-| `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoints only in these namespaces (UI and API). Empty = any namespace (old behaviour). A plain `url` is not limited. |
+| `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoints only in these namespaces (UI and API). Empty = any namespace (old behaviour). A plain `url` is not limited. Also limits "Kümeden seç" (`/api/discover`). |
 | `IBENCH_TOKEN=...` | Outside OpenShift: every `/api` request needs `Authorization: Bearer <token>`. In the browser, open `/?token=<token>` once (or enter it when the UI asks); it is kept in a cookie. |
 
 `serve` prints a warning when it listens on a non-loopback address with neither `IBENCH_TOKEN` nor `IBENCH_BEHIND_PROXY`. Requests to link-local addresses (cloud metadata `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`) are always refused, in `serve` and in `run`.
@@ -498,6 +534,28 @@ The manifest does these on purpose:
 To run again: `oc delete job ibench-run && oc apply -f openshift/job-run.yaml` (the result file is overwritten). To keep the old result, change the Job name and the `-o` file name.
 
 For Service/Route/Pod name resolution the ServiceAccount needs the `inference-bench-resolver` permissions; the `serviceAccountName` in the manifest provides them. The PVC is `ReadWriteOnce`, so the Job pod must run on the same node as the serve pod; if not, the pod stays `Pending` (use a separate PVC then).
+
+### 10. Nightly runs and pipelines (optional)
+
+- [`openshift/cronjob-run.yaml`](openshift/cronjob-run.yaml): ConfigMap + CronJob (01:17 every night, `concurrencyPolicy: Forbid`, `backoffLimit: 0`). The output is `/data/runs/nightly-{id}.json`, so every night is its own run in the UI. Start one now: `oc create job --from=cronjob/ibench-nightly ibench-nightly-manual`.
+- [`openshift/tekton-task.yaml`](openshift/tekton-task.yaml): Task `ibench-run` with workspaces `config` (config.json) and `output` (run file + report). The TaskRun fails with the exit code of `ibench run`: `0` done, `1` failed, `2` invalid config. Exit code `3` (a regression against a baseline with `ibench compare`) is coming soon.
+- Check: `oc apply --dry-run=client -f openshift/cronjob-run.yaml` (the Tekton Task needs the Tekton CRDs on the cluster for the dry run).
+
+### 11. Prometheus metrics (optional)
+
+`ibench serve` exports the newest finished run per (name, model) on `GET /metrics` (Prometheus text format):
+
+| Gauge | Value |
+|---|---|
+| `ibench_slo_capacity_level` | Highest load level within the SLO (0 = none) |
+| `ibench_out_tok_per_s_at_slo` | Output tok/s at that level (0 = none) |
+| `ibench_peak_out_tok_per_s` | Highest output tok/s |
+| `ibench_ttft_p95_ms_at_slo` | TTFT p95 at that level (absent when no level is in the SLO) |
+| `ibench_run_timestamp_seconds` | End time of the run |
+
+Labels: `run` (id), `name`, `model` and the run labels (`config.labels`; characters other than `a-z A-Z 0-9 _` become `_`, a name that collides gets the prefix `label_`). One series per name + model keeps the cardinality bounded.
+
+Access: like the API. With `IBENCH_TOKEN` set, send `Authorization: Bearer <IBENCH_TOKEN>`; without it (and without oauth-proxy) no token is needed. On OpenShift, Prometheus scrapes through oauth-proxy (8443) with a ServiceAccount token: add `--openshift-delegate-urls={"/metrics":{"namespace":"inference-bench","resource":"services","verb":"get"}}` to oauth-proxy (commented in `deployment.yaml`) and apply the example [`openshift/servicemonitor.yaml`](openshift/servicemonitor.yaml) (user workload monitoring must be on). Example alert: `ibench_slo_capacity_level{name="nightly"} < 16`.
 
 ### Least privilege
 
@@ -615,6 +673,9 @@ All are demo data from `ibench mock`.
 - `mock.go`: fake vLLM server
 - `multi.go`: multi-target runs (`targets`), `multi.example.json`: example config
 - `sweep.go`: server parameter sweep (`ibench sweep`), `sweep.example.json`: example config
+- `sweep_openshift.go`: sweep runtime `openshift` (patch + rollout + restore through the Kubernetes API)
+- `discovery.go`: model discovery for "Kümeden seç" (`/api/discover`)
+- `exporter.go`: Prometheus `/metrics` of `ibench serve`
 - `gpu_local.go`: local `nvidia-smi` GPU telemetry
 - `nethealth.go`: network probe and client health (CPU, bytes, timer lag)
 - `provenance.go`: labels, client info, vLLM version and cache config

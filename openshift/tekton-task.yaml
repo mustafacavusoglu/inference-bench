@@ -1,0 +1,65 @@
+# Tekton Task: benchmark a model in a pipeline (OpenShift Pipelines). NOT part of kustomization.yaml.
+#
+#   oc apply -n <pipeline-ns> -f openshift/tekton-task.yaml
+#
+# Workspaces:
+#   config  the ibench config (a ConfigMap with config.json, see job-run.yaml)
+#   output  where the run file and report.html go. To show the run in the UI, bind it to the
+#           inference-bench-data PVC with subPath "runs" ("{id}" in run-file becomes a new run id,
+#           and the file name is the run id that the UI lists)
+#
+# The step fails the TaskRun with the exit code of `ibench run`:
+#   0  the run is done            1  the benchmark failed or was stopped, or a result file was not written
+#   2  the config is not valid (no request was sent)
+#   3  coming soon: `ibench compare` against a baseline run reports a regression (not available yet)
+#
+# The pod needs the ServiceAccount inference-bench (resolver RBAC) only for endpoint types route/pod;
+# set it in the TaskRun/PipelineRun (taskRunTemplate.serviceAccountName). For a token-protected endpoint,
+# set the api-key-secret param to a Secret with the key "token".
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: ibench-run
+  annotations:
+    tekton.dev/displayName: "Inference Bench: LLM load test"
+spec:
+  description: Runs `ibench run` against one vLLM / OpenAI-compatible endpoint and writes the run file and report.
+  params:
+    - name: image
+      default: image-registry.openshift-image-registry.svc:5000/inference-bench/inference-bench:latest
+    - name: config-file
+      description: config file name in the config workspace
+      default: config.json
+    - name: run-file
+      description: run file name in the output workspace ("{id}" becomes a new run id)
+      default: "ci-{id}.json"
+    - name: report-file
+      default: report.html
+    - name: api-key-secret
+      description: Secret with the key "token" for IBENCH_API_KEY (optional)
+      default: ibench-api-key
+  workspaces:
+    - name: config
+      readOnly: true
+    - name: output
+  steps:
+    - name: run
+      image: $(params.image)
+      command: ["/usr/local/bin/ibench"]
+      args:
+        - run
+        - -f
+        - $(workspaces.config.path)/$(params.config-file)
+        - -o
+        - $(workspaces.output.path)/$(params.run-file)
+        - -html
+        - $(workspaces.output.path)/$(params.report-file)
+      env:
+        - {name: DATA_DIR, value: /tmp}
+        - name: IBENCH_API_KEY
+          valueFrom:
+            secretKeyRef: {name: $(params.api-key-secret), key: token, optional: true}
+      computeResources:
+        # requests == limits: fixed CPU and memory, no noisy-neighbour effect on the measured latency
+        requests: {cpu: "2", memory: 1Gi}
+        limits: {cpu: "2", memory: 1Gi}

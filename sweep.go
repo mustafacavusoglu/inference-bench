@@ -35,7 +35,7 @@ var (
 // ---------------------------------------------------------------- config
 
 type SweepServer struct {
-	Runtime       string   `json:"runtime"` // podman | docker
+	Runtime       string   `json:"runtime"` // podman | docker | openshift
 	Image         string   `json:"image"`
 	Name          string   `json:"name"` // container name
 	Port          int      `json:"port"` // host port
@@ -45,11 +45,18 @@ type SweepServer struct {
 	BaseArgs      []string `json:"base_args"`
 	ExtraRunArgs  []string `json:"extra_run_args"`
 	ReadyTimeoutS float64  `json:"ready_timeout_s"`
+	NegateFalse   bool     `json:"negate_false"` // matrix false → --no-<flag> instead of leaving the flag out
+	// runtime "openshift": Name is the InferenceService or Deployment, Container the vLLM container in it
+	Kind      string `json:"kind,omitempty"` // InferenceService | Deployment
+	Namespace string `json:"namespace,omitempty"`
+	Container string `json:"container,omitempty"`
 }
 
 type SweepVariant struct {
 	Name string   `json:"name"`
 	Args []string `json:"args"`
+	// Unset: flags removed from base_args (and from the deployed args in OpenShift), e.g. a matrix false
+	Unset []string `json:"unset,omitempty"`
 }
 
 type SweepConfig struct {
@@ -71,8 +78,12 @@ func parseSweepConfig(b []byte) (SweepConfig, error) {
 	}
 	s := sc.Server
 	switch {
+	case s.Runtime == "openshift":
+		if err := s.validateOpenShift(); err != nil {
+			return sc, err
+		}
 	case s.Runtime != "podman" && s.Runtime != "docker":
-		return sc, errors.New("server.runtime: podman | docker")
+		return sc, errors.New("server.runtime: podman | docker | openshift")
 	case s.Image == "":
 		return sc, errors.New("server.image gerekli")
 	case s.ModelPath == "" || s.ModelName == "":
@@ -86,7 +97,7 @@ func parseSweepConfig(b []byte) (SweepConfig, error) {
 	case s.ReadyTimeoutS <= 0 || s.ReadyTimeoutS > 7200:
 		return sc, errors.New("server.ready_timeout_s (0,7200] olmalı")
 	}
-	mv, err := expandMatrix(sc.Matrix)
+	mv, err := expandMatrix(sc.Matrix, s.NegateFalse)
 	if err != nil {
 		return sc, err
 	}
@@ -106,6 +117,11 @@ func parseSweepConfig(b []byte) (SweepConfig, error) {
 			return sc, fmt.Errorf("variant adı tekrar ediyor: %q", v.Name)
 		}
 		seen[v.Name] = true
+		for _, f := range append(flagNames(v.Args), v.Unset...) {
+			if !strings.HasPrefix(f, "--") || len(f) < 3 {
+				return sc, fmt.Errorf("variant %q: bayrak '--ad' biçiminde olmalı: %q", v.Name, f)
+			}
+		}
 	}
 	if _, err := sc.benchConfig(fmt.Sprintf("http://localhost:%d", s.Port), "x"); err != nil {
 		return sc, fmt.Errorf("bench: %w", err)
@@ -114,7 +130,8 @@ func parseSweepConfig(b []byte) (SweepConfig, error) {
 }
 
 // expandMatrix turns {"--max-num-seqs":[32,64], "--max-num-batched-tokens":[4096]} into the cartesian product.
-func expandMatrix(m map[string][]json.RawMessage) ([]SweepVariant, error) {
+// A JSON boolean is a switch: true → the bare flag, false → the flag left out (with negate: --no-<flag>).
+func expandMatrix(m map[string][]json.RawMessage, negate bool) ([]SweepVariant, error) {
 	if len(m) == 0 {
 		return nil, nil
 	}
@@ -145,7 +162,18 @@ func expandMatrix(m map[string][]json.RawMessage) ([]SweepVariant, error) {
 				if base.Name != "" {
 					name = base.Name + "_" + part
 				}
-				next = append(next, SweepVariant{Name: name, Args: append(append([]string{}, base.Args...), k, val)})
+				v := SweepVariant{Name: name, Args: append([]string{}, base.Args...), Unset: append([]string{}, base.Unset...)}
+				switch raw := strings.TrimSpace(string(raw)); {
+				case raw == "true":
+					v.Args = append(v.Args, k)
+				case raw == "false" && negate:
+					v.Args = append(v.Args, negated(k))
+				case raw == "false":
+					v.Unset = append(v.Unset, k)
+				default:
+					v.Args = append(v.Args, k, val)
+				}
+				next = append(next, v)
 			}
 		}
 		out = next
@@ -164,8 +192,12 @@ func (sc SweepConfig) benchConfig(url, name string) (Config, error) {
 			return Config{}, fmt.Errorf("JSON nesnesi olmalı: %w", err)
 		}
 	}
-	m["endpoint"] = map[string]any{"type": "url", "url": url, "verify_tls": true}
-	m["model"] = sc.Server.ModelName
+	if sc.Server.Runtime != "openshift" { // OpenShift: the bench block names the endpoint of the deployed model
+		m["endpoint"] = map[string]any{"type": "url", "url": url, "verify_tls": true}
+	}
+	if sc.Server.ModelName != "" {
+		m["model"] = sc.Server.ModelName
+	}
 	m["name"] = name
 	b, _ := json.Marshal(m)
 	return parseConfig(b)
@@ -183,8 +215,51 @@ func (s SweepServer) runArgs(v SweepVariant) []string {
 	a = append(a, "-p", fmt.Sprintf("%d:8000", s.Port), "-v", s.ModelPath+":/model:ro")
 	a = append(a, s.ExtraRunArgs...)
 	a = append(a, s.Image, "--model", "/model", "--served-model-name", s.ModelName, "--host", "0.0.0.0", "--port", "8000")
-	a = append(a, s.BaseArgs...)
-	return append(a, v.Args...)
+	return append(a, mergeFlags(s.BaseArgs, v)...)
+}
+
+// mergeFlags is base with every flag that the variant sets or unsets taken out, then the variant args.
+// A flag is also matched in its --no-<flag> form, with "_" written as "-" (vLLM accepts both),
+// and as "--flag=value"; a value is the next token when it does not start with "--".
+func mergeFlags(base []string, v SweepVariant) []string {
+	drop := map[string]bool{}
+	for _, f := range append(flagNames(v.Args), v.Unset...) {
+		f = strings.ReplaceAll(strings.TrimPrefix(f, "--"), "_", "-")
+		f = strings.TrimPrefix(f, "no-")
+		drop[f], drop["no-"+f] = true, true
+	}
+	out := []string{}
+	for i := 0; i < len(base); i++ {
+		t := base[i]
+		key, _, hasEq := strings.Cut(t, "=")
+		if !strings.HasPrefix(t, "--") || !drop[strings.ReplaceAll(strings.TrimPrefix(key, "--"), "_", "-")] {
+			out = append(out, t)
+			continue
+		}
+		if !hasEq && i+1 < len(base) && !strings.HasPrefix(base[i+1], "--") {
+			i++ // its value
+		}
+	}
+	return append(out, v.Args...)
+}
+
+// flagNames: the "--flag" tokens of an argument list (without "=value").
+func flagNames(args []string) (out []string) {
+	for _, a := range args {
+		if strings.HasPrefix(a, "--") {
+			k, _, _ := strings.Cut(a, "=")
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// negated: --enable-x → --no-enable-x, and --no-enable-x → --enable-x.
+func negated(flag string) string {
+	if f, ok := strings.CutPrefix(flag, "--no-"); ok {
+		return "--" + f
+	}
+	return "--no-" + strings.TrimPrefix(flag, "--")
 }
 
 // ---------------------------------------------------------------- container runtime
@@ -311,11 +386,21 @@ func waitReady(ctx context.Context, rt containerRuntime, s SweepServer, url stri
 func pf(v float64) *float64 { return &v }
 
 // runSweep runs every variant in order. A variant that fails to start or benchmark is recorded and the sweep continues.
-func runSweep(ctx context.Context, sc SweepConfig, rt containerRuntime, outDir, dataDir string, logf func(string, ...any)) (*SweepSummary, error) {
+func runSweep(ctx context.Context, sc SweepConfig, rt containerRuntime, outDir, dataDir string, logf func(string, ...any)) (sum *SweepSummary, err error) {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return nil, err
 	}
-	sum := &SweepSummary{Name: sc.Name, Created: nowISO(), Server: sc.Server}
+	if rs, ok := rt.(restorer); ok { // OpenShift: put the original args back, also after a failure or Ctrl-C
+		defer func() {
+			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+			defer cancel()
+			if rerr := rs.Restore(c); rerr != nil {
+				logf("HATA: özgün argümanlar geri yüklenemedi: %v", rerr)
+				err = errors.Join(err, fmt.Errorf("özgün argümanlar geri yüklenemedi: %w", rerr))
+			}
+		}()
+	}
+	sum = &SweepSummary{Name: sc.Name, Created: nowISO(), Server: sc.Server}
 	var runFiles []string
 	cleanup := func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -332,7 +417,7 @@ func runSweep(ctx context.Context, sc SweepConfig, rt containerRuntime, outDir, 
 		logf("variant %d/%d: %s  %s", i+1, len(sc.Variants), v.Name, strings.Join(v.Args, " "))
 		t0 := time.Now()
 		err := rt.Start(ctx, sc.Server, v)
-		if err == nil {
+		if _, own := rt.(restorer); err == nil && !own { // the OpenShift runtime waits for the rollout itself
 			err = waitReady(ctx, rt, sc.Server, rt.URL(sc.Server))
 		}
 		res.StartupS = round(time.Since(t0).Seconds(), 1)
@@ -354,6 +439,9 @@ func runSweep(ctx context.Context, sc SweepConfig, rt containerRuntime, outDir, 
 		logf("  hazır (%.0f sn), benchmark başlıyor", res.StartupS)
 
 		cfg, err := sc.benchConfig(rt.URL(sc.Server), v.Name)
+		if err == nil {
+			err = cliEnv(&cfg) // IBENCH_API_KEY and ${VAR} in headers, as in "ibench run"
+		}
 		if err != nil {
 			res.Error = err.Error()
 			cleanup()
