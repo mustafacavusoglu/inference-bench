@@ -51,17 +51,17 @@ func testRunner(t *testing.T, root string) *Runner {
 func TestTruncatedStreamIsError(t *testing.T) {
 	cut := streamServer(0, 0, 3, 0, false)
 	defer cut.Close()
-	r := testRunner(t, cut.URL).send(context.Background(), Req{[]Message{{"user", "hi"}}, 3}, false, time.Time{})
+	r := testRunner(t, cut.URL).send(context.Background(), Req{Messages: []Message{{"user", "hi"}}, MaxTokens: 3}, false, time.Time{})
 	if r.OK || !strings.Contains(r.Err, "yarıda kesildi") {
 		t.Fatalf("truncated stream must fail: %+v", r)
 	}
 	short := streamServer(0, 0, 3, 3, true) // honest end, but 3 of 10 tokens although ignore_eos was asked
 	defer short.Close()
 	rn := testRunner(t, short.URL)
-	if r := rn.send(context.Background(), Req{[]Message{{"user", "hi"}}, 10}, true, time.Time{}); r.OK || !strings.Contains(r.Err, "ignore_eos") {
+	if r := rn.send(context.Background(), Req{Messages: []Message{{"user", "hi"}}, MaxTokens: 10}, true, time.Time{}); r.OK || !strings.Contains(r.Err, "ignore_eos") {
 		t.Fatalf("early stop with ignore_eos must fail: %+v", r)
 	}
-	if r := rn.send(context.Background(), Req{[]Message{{"user", "hi"}}, 10}, false, time.Time{}); !r.OK || r.Out != 3 {
+	if r := rn.send(context.Background(), Req{Messages: []Message{{"user", "hi"}}, MaxTokens: 10}, false, time.Time{}); !r.OK || r.Out != 3 {
 		t.Fatalf("without ignore_eos a short answer is fine: %+v", r)
 	}
 }

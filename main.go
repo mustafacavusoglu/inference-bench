@@ -438,7 +438,7 @@ func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
 	runGroup(ctx, rns, mc.Parallel)
 	stopLog()
 
-	sum := GroupSummary{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Created: nowISO()}
+	sum := GroupSummary{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Created: nowISO(), Sweep: mc.Sweep}
 	var runs [][]byte
 	code, under := 0, false
 	for i, rn := range rns {
@@ -466,9 +466,13 @@ func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
 		if r.Error != nil {
 			log.Printf("hata: %s: %s", r.Name, *r.Error)
 		}
-		if r.Status != "done" || saveErrs[i] != nil {
+		if (r.Status != "done" && r.Status != "skipped") || saveErrs[i] != nil {
 			code = 1
 		}
+	}
+	if len(runs) == 0 && code == 0 { // every input length was skipped
+		log.Print("hata: hiçbir hedef ölçülmedi")
+		code = 1
 	}
 	fmt.Println()
 	printTargets(os.Stdout, sum)
