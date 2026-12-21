@@ -486,6 +486,7 @@ The form builds a group like this: no top-level `endpoint` (a shared `api_key` w
 - The embeddings and rerank benchmark is in `embed.go` (config helpers, request, validation, calibration, summary, CLI table). `engine.go` only has small hooks (`send`, `buildPool`, `calibrate`, `runLevel`, `meetsSLO`). A stage with `items_per_s` uses the E2E SLO; `recommend()` in `web/report.html` has the same rule as `meetsSLO()` in `engine.go`. Keep both in step. New code must not assume that `stage.ttft` is not `null`.
 - Capacity plan maths is in `capacity.go` and in `planSection()` in `web/report.html`. Keep both in step. The CLI gates and the CSV export are in `compare.go`.
 - `go vet ./...` and `go test ./...` must pass. The tests use the mock server. They need no GPU and no network.
+- `GOOS=windows go build -o /dev/null .` must pass too. CI builds for Windows and macOS; code that uses a Unix-only syscall goes into a `//go:build unix` file with a fallback (see `cpu_unix.go`, `cpu_other.go`).
 - Text that the user sees (web interface, report, command output) is Turkish.
 - If you change a `.go` file or a file in `web/` or `assets/`, run `make dist`. Commit the two new binaries in `bin/` together with the change.
 - If you change behaviour, update `README.md`, `README.en.md` and this file.
