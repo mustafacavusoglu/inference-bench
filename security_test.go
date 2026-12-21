@@ -95,10 +95,13 @@ func TestOwnerCheck(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
-	for i := 0; i < 100 && s.active().run.status() == "running"; i++ {
+	id := s.live[0].run.ID
+	for i := 0; i < 100; i++ {
+		if _, busy := s.active(id); !busy {
+			break
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	id := s.active().run.ID
 	if r, _ := readRun(filepath.Join(s.runsDir(), id+".json")); r == nil || r.Owner != "alice" {
 		t.Fatalf("owner not saved: %+v", r)
 	}
@@ -118,7 +121,7 @@ func TestOwnerCheck(t *testing.T) {
 	// stop: a running run owned by alice; root is an admin
 	rn := NewRunner("r1", Config{}, s.dir, func(*Run) {})
 	rn.run.Owner, rn.cancel = "alice", func() {}
-	s.current = rn
+	s.live, s.stop = []*Runner{rn}, func() {}
 	if w := do(s, "POST", "/api/runs/r1/stop", "", as("bob")); w.Code != 403 {
 		t.Errorf("bob stop: %d", w.Code)
 	}

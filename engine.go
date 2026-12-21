@@ -294,6 +294,7 @@ type Run struct {
 	Status      string       `json:"status"`
 	Created     string       `json:"created"`
 	Owner       string       `json:"owner,omitempty"` // X-Forwarded-User from oauth-proxy; "" = anyone may stop/delete
+	Group       *RunGroup    `json:"group,omitempty"` // set when the run is one target of a multi-target config
 	Finished    *string      `json:"finished"`
 	Error       *string      `json:"error"`
 	Warnings    []string     `json:"warnings"`

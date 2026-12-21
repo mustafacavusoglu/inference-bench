@@ -1,0 +1,212 @@
+package main
+
+// Multi-target runs: one config file with "targets" measures several endpoints/models, one after
+// another or all at the same time. Each target becomes a normal run; the shared settings are written once.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+	"sync"
+	"text/tabwriter"
+)
+
+// RunGroup is stored in every run of a multi-target config.
+type RunGroup struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name,omitempty"`
+	Parallel bool     `json:"parallel"` // the targets ran at the same time
+	Targets  []string `json:"targets"`  // names of all targets in the group
+}
+
+type MultiConfig struct {
+	Name     string
+	Parallel bool
+	Targets  []Config // each is the shared config with the target's fields on top
+	Slugs    []string // unique, file-safe target names (<slug>.json)
+}
+
+// targetKeys are the fields a target may set; everything else is shared.
+var targetKeys = map[string]bool{"name": true, "endpoint": true, "model": true, "slo": true, "dataset": true, "load": true, "ignore_eos": true}
+
+var slugRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// parseMulti reads a config with "targets". ok is false when the config has no "targets" key (a normal config).
+// Every target is the shared config deep-merged with the target object, parsed by parseConfig,
+// so defaults and validation are the same as for a single run.
+func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
+	var shared map[string]any
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber() // keep large integers (seed) exact through the merge
+	if d.Decode(&shared) != nil {
+		return mc, false, nil // parseConfig reports the JSON error
+	}
+	raw, ok := shared["targets"]
+	if !ok {
+		return mc, false, nil
+	}
+	targets, _ := raw.([]any)
+	if len(targets) == 0 || len(targets) > maxReportRuns {
+		return mc, true, fmt.Errorf("targets 1–%d hedef olmalı (karşılaştırma raporu sınırı), %d verildi", maxReportRuns, len(targets))
+	}
+	if p, has := shared["parallel"]; has {
+		if mc.Parallel, ok = p.(bool); !ok {
+			return mc, true, fmt.Errorf("parallel true ya da false olmalı")
+		}
+	}
+	delete(shared, "targets")
+	delete(shared, "parallel")
+	mc.Name, _ = shared["name"].(string)
+	names, slugs := map[string]bool{}, map[string]bool{"summary": true, "comparison": true}
+	for i, t := range targets {
+		tm, isObj := t.(map[string]any)
+		if !isObj {
+			return mc, true, fmt.Errorf("targets[%d]: JSON nesnesi olmalı", i)
+		}
+		for k := range tm {
+			if !targetKeys[k] {
+				return mc, true, fmt.Errorf("targets[%d]: bilinmeyen alan %q (hedefte yazılabilir: name, endpoint, model, slo, dataset, load, ignore_eos)", i, k)
+			}
+		}
+		if _, has := tm["endpoint"]; !has {
+			return mc, true, fmt.Errorf("targets[%d]: endpoint gerekli", i)
+		}
+		m := mergeJSON(shared, tm)
+		if _, has := tm["name"]; !has {
+			m["name"] = fmt.Sprintf("hedef-%d", i+1)
+		}
+		cb, _ := json.Marshal(m)
+		cfg, err := parseConfig(cb)
+		if err != nil {
+			return mc, true, fmt.Errorf("targets[%d] (%s): %w", i, cfg.Name, err)
+		}
+		if names[cfg.Name] {
+			return mc, true, fmt.Errorf("targets[%d]: hedef adı tekrar ediyor: %q", i, cfg.Name)
+		}
+		names[cfg.Name] = true
+		slug := strings.Trim(slugRe.ReplaceAllString(cfg.Name, "-"), "-.")
+		slug = slug[:min(len(slug), 60)]
+		if slug == "" {
+			slug = "hedef"
+		}
+		for base, n := slug, 2; slugs[strings.ToLower(slug)]; n++ {
+			slug = fmt.Sprintf("%s-%d", base, n)
+		}
+		slugs[strings.ToLower(slug)] = true
+		mc.Targets, mc.Slugs = append(mc.Targets, cfg), append(mc.Slugs, slug)
+	}
+	return mc, true, nil
+}
+
+// mergeJSON returns base with over on top: objects are merged key by key, any other value replaces.
+// base is not changed.
+func mergeJSON(base, over map[string]any) map[string]any {
+	out := make(map[string]any, len(base)+len(over))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range over {
+		bm, ok1 := out[k].(map[string]any)
+		om, ok2 := v.(map[string]any)
+		if ok1 && ok2 {
+			v = mergeJSON(bm, om)
+		}
+		out[k] = v
+	}
+	return out
+}
+
+const parallelWarning = "Bu test %d hedefle aynı anda koştu: istemcinin CPU'su ve ağı paylaşıldı. Sonuçlar hedeflerin birbirine etkisini de içerir."
+
+// groupRunners makes one Runner per target (mk gives the id and save function) and marks each with the group.
+// In sequential mode every target but the first waits as "queued".
+func groupRunners(mc MultiConfig, gid string, mk func(i int, cfg Config) *Runner) []*Runner {
+	g := RunGroup{ID: gid, Name: mc.Name, Parallel: mc.Parallel}
+	for _, c := range mc.Targets {
+		g.Targets = append(g.Targets, c.Name)
+	}
+	rns := make([]*Runner, len(mc.Targets))
+	for i, cfg := range mc.Targets {
+		rn := mk(i, cfg)
+		rn.run.Group = &g
+		switch {
+		case mc.Parallel:
+			rn.warn(fmt.Sprintf(parallelWarning, len(mc.Targets)))
+		case i > 0:
+			rn.run.Status = "queued"
+		}
+		rns[i] = rn
+	}
+	return rns
+}
+
+// runGroup runs the runners all at once (parallel) or one after another. When ctx ends, the targets
+// that have not started are saved as "stopped".
+func runGroup(ctx context.Context, rns []*Runner, parallel bool) {
+	if parallel {
+		var wg sync.WaitGroup
+		for _, rn := range rns {
+			wg.Add(1)
+			go func() { defer wg.Done(); rn.Run(ctx) }()
+		}
+		wg.Wait()
+		return
+	}
+	for _, rn := range rns {
+		if ctx.Err() != nil {
+			rn.run.update(func() { rn.run.Status, rn.run.Finished = "stopped", ptr(nowISO()) })
+			rn.save(rn.run)
+			continue
+		}
+		rn.run.update(func() { rn.run.Status = "running" })
+		rn.Run(ctx)
+	}
+}
+
+// ---------------------------------------------------------------- summary.json
+
+type TargetResult struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"` // done | failed | stopped
+	Error   string `json:"error,omitempty"`
+	RunFile string `json:"run_file"`
+	Model   string `json:"model,omitempty"`
+	Errors  int    `json:"errors"` // failed requests over all load levels
+	Capacity
+}
+
+type GroupSummary struct {
+	ID       string         `json:"id"`
+	Name     string         `json:"name"`
+	Parallel bool           `json:"parallel"`
+	Created  string         `json:"created"`
+	Targets  []TargetResult `json:"targets"`
+}
+
+func targetResult(r *Run, file string) TargetResult {
+	t := TargetResult{Name: r.Name, Status: r.Status, RunFile: file, Model: r.Config.Model, Capacity: capacityOf(r)}
+	if r.Error != nil {
+		t.Error = *r.Error
+	}
+	if r.Resolved != nil {
+		t.Model = r.Resolved.Model
+	}
+	for _, s := range r.Stages {
+		t.Errors += s.Errors
+	}
+	return t
+}
+
+func printTargets(w io.Writer, sum GroupSummary) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
+	fmt.Fprintln(tw, "hedef\tdurum\tmodel\tSLO içi seviye\tçıkış tok/s\tTTFT p95\tTPOT p95\ttepe tok/s\thata\t")
+	for _, r := range sum.Targets {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t\n", r.Name, r.Status, r.Model, num(r.RecLevel, "%g"),
+			num(r.RecOutTokPerS, "%.0f"), num(r.RecTTFTp95, "%.0f"), num(r.RecTPOTp95, "%.1f"), num(r.PeakOutTokPerS, "%.0f"), r.Errors)
+	}
+	tw.Flush()
+}

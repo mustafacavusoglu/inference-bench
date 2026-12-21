@@ -20,6 +20,18 @@ func TestExampleSweepConfigParses(t *testing.T) {
 	}
 }
 
+// And for the multi-target example.
+func TestExampleMultiConfigParses(t *testing.T) {
+	b, err := os.ReadFile("multi.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc, ok, err := parseMulti(b)
+	if !ok || err != nil || len(mc.Targets) != 2 || mc.Targets[1].SLO.TTFTms != 1500 || mc.Targets[1].SLO.TPOTms != 100 {
+		t.Fatal(ok, err, mc)
+	}
+}
+
 // Same for the run config that AGENTS.md tells agents to copy.
 func TestExampleRunConfigParses(t *testing.T) {
 	b, err := os.ReadFile("config.example.json")
