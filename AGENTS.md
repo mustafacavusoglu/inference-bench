@@ -184,9 +184,10 @@ Rules for the config:
 | `0` | The run is complete. The run file has status `done`. For a config with `targets`: all targets have status `done`. |
 | `1` | The run failed or was stopped (stderr has a line that starts with `hata:`), or a result file (`-o`, `-html`) could not be written. For a config with `targets`: one or more targets did not get status `done`. |
 | `2` | `-f` is missing, the config file is missing or not valid, or `-o` / `-html` is not writable (checked before the run). Stderr gives the reason. No request was sent. |
+| `3` | Only with `-fail-under N`: the run is complete (status `done`), but the SLO capacity level is below N, or no load level met the SLO. For a config with `targets`: any target is under N. Codes `1` and `2` win over `3`. Without `-fail-under` this code never happens. |
 
 `ibench help`, `-h` and `--help` print the usage on stdout with exit code `0`. `ibench version`, `-v` and `--version` print the version.
-`ibench report` exits with `1` if the `-o` file cannot be written, and `2` for invalid input.
+`ibench report` exits with `1` if the `-o` file cannot be written, and `2` for invalid input. `ibench compare` exits with `0` (no drop), `2` (invalid input) or `3` (see [Plan, CSV and gates](#plan-csv-and-gates)).
 
 ## Endpoint types
 
@@ -308,6 +309,23 @@ echo "exit code: $?"
 
 Exit code `2` means that the report file is not valid. Stderr gives the reason, for example `bilinmeyen metrik` (unknown metric).
 
+## Plan, CSV and gates
+
+Capacity plan. Add `plan` to the run config, or to `report.json` (the report `plan` replaces the `plan` of the runs). All fields are optional:
+
+| Field | Meaning |
+|---|---|
+| `plan.target_users` | Target concurrent users. Used when `load.mode` is `concurrency`. |
+| `plan.target_rps` | Target requests per second. Used when `load.mode` is `rate`. |
+| `plan.gpus_per_replica` | GPUs of one replica. If not set: `gpus` (config), then `resolved.gpus`, then 1. |
+| `plan.gpu_hour_cost`, `plan.currency` | Price of one GPU hour (default currency `USD`). |
+| `gpus` (config, not in `plan`) | GPU count of the measured replica, when DCGM gives no count. |
+
+Replicas = `ceil(target / SLO capacity)`. GPUs = replicas × GPUs per replica. Cost per 1M output tokens = `gpu_hour_cost × gpus_per_replica / (tok/s at the SLO × 3600) × 1e6`.
+If no load level met the SLO, ibench prints `SLO'yu sağlayan yük seviyesi yok` and calculates nothing.
+`ibench run` prints the block `Kapasite planı` below the table. The report has a section with the same name.
+Give the user only the numbers from this block. The plan is an estimate: it assumes that replicas scale in a straight line.
+
 ## Errors
 
 Most messages are Turkish. Find the message text in this table.
@@ -361,12 +379,16 @@ Stop the mock server after the test.
 | `./bin/ibench report run.json > report.html` | Makes the report again from a run file. `-o report.html` writes a file instead of stdout. |
 | `./bin/ibench report -f report.json > report.html` | Makes a custom report. See [Custom report](#custom-report). |
 | `./bin/ibench report -metrics` | Lists the metric names for `report.json` |
+| `./bin/ibench run -f config.json -fail-under 32` | CI gate: exit code `3` if the SLO capacity level is below 32, or if no level meets the SLO. See [Plan, CSV and gates](#plan-csv-and-gates). |
+| `./bin/ibench compare base.json new.json -max-drop 10` | Prints the base, the new value and the % change of SLO capacity, tok/s at the SLO, peak tok/s, and TTFT p95 / TPOT p95 at the shared levels. Exit code `3` if SLO capacity or tok/s at the SLO fell more than `-max-drop` % (default 10). Exit code `2` for a missing file or different load modes. |
+| `./bin/ibench report -csv run1.json run2.json -o out.csv` | One CSV row for each run and load level. With `-f report.json`, the `metrics` of the file are extra columns. |
 | `./bin/ibench run -f multi.json -o outdir` | A config with `targets`. See [Procedure: measure several targets](#procedure-measure-several-targets). In `ibench serve`, `POST /api/runs` accepts the same config: each target becomes one stored run with the id `<group>-N`. A group is active until all targets are complete. A stop request for one run of the group stops the full group. |
 | `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. |
 
 ## If you change the code
 
 - Use only the Go standard library. Do not add a dependency.
+- Capacity plan maths is in `capacity.go` and in `planSection()` in `web/report.html`. Keep both in step. The CLI gates and the CSV export are in `compare.go`.
 - `go vet ./...` and `go test ./...` must pass. The tests use the mock server. They need no GPU and no network.
 - Text that the user sees (web interface, report, command output) is Turkish.
 - If you change a `.go` file or a file in `web/` or `assets/`, run `make dist`. Commit the two new binaries in `bin/` together with the change.

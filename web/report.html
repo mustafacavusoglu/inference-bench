@@ -498,6 +498,29 @@ function customReport(runs, ms) {
     `<h2>Seviye bazında</h2>${metricTable(runs, ms)}`;
 }
 
+// ---------------------------------------------------------------- capacity plan (Go: capacity.go planFor; keep in step)
+
+function planSection(runs) {
+  const over = VIEW && VIEW.plan, rows = [];
+  runs.forEach((r, i) => {
+    const p = over || (r.config || {}).plan;
+    if (!p) return;
+    const rate = r.config.load.mode === "rate", target = (rate ? p.target_rps : p.target_users) || 0, rec = recommend(r);
+    const gpr = p.gpus_per_replica > 0 ? p.gpus_per_replica : r.config.gpus > 0 ? r.config.gpus : g(r, "resolved", "gpus") > 0 ? r.resolved.gpus : 1;
+    const cur = esc(p.currency || "USD"), cost = p.gpu_hour_cost > 0 ? p.gpu_hour_cost : 0;
+    const dot = `<span class="dot" style="background:${C[i % C.length]}"></span>`;
+    if (!rec || !(rec.level > 0)) { rows.push(`<tr><td>${dot}${esc(r.name)}</td><td colspan="7">SLO'yu sağlayan yük seviyesi yok: kapasite hesaplanamaz</td></tr>`); return; }
+    const n = target > 0 ? Math.ceil(target / rec.level - 1e-9) : null;
+    rows.push(`<tr><td>${dot}${esc(r.name)}</td><td>${G(rec.level)} ${unit(r)}</td><td>${f(rec.out_tok_per_s)}</td>` +
+      `<td>${target > 0 ? G(target) + " " + (rate ? "istek/s" : "kullanıcı") : "–"}</td><td>${n ?? "–"}</td><td>${n == null ? "–" : n * gpr + ` (${gpr}/replika)`}</td>` +
+      `<td>${n != null && cost ? f(n * gpr * cost, 2) + " " + cur : "–"}</td>` +
+      `<td>${cost && rec.out_tok_per_s > 0 ? f(cost * gpr / (rec.out_tok_per_s * 3600) * 1e6, 2) + " " + cur : "–"}</td></tr>`);
+  });
+  if (!rows.length) return "";
+  return `<h2>Kapasite planı</h2>` + table(["Test", "Replika başına SLO kapasitesi", "SLO'da çıkış tok/s", "Hedef", "Gereken replika", "Gereken GPU", "Maliyet / saat", "1M çıkış token maliyeti"], rows) +
+    `<div class="sub">Gereken replika = hedef / replika başına SLO kapasitesi (yukarı yuvarlanır). Maliyet = GPU saat ücreti × GPU sayısı; token maliyeti SLO noktasındaki çıkış tok/s ile hesaplanır.</div>`;
+}
+
 // ---------------------------------------------------------------- page
 
 function render(runs) {
@@ -542,7 +565,7 @@ function draw() {                        // (re)build everything: colours depend
     document.title = title;
     $("ttl").textContent = title;
     $("sub").innerHTML = sub;
-    $("body").innerHTML = body;
+    $("body").innerHTML = body + planSection(RUNS);
     const dates = [...new Set(RUNS.map(r => (r.created || "").slice(0, 10)).filter(Boolean))];
     $("foot").textContent = "Inference Bench · ibench" + (dates.length ? " · " + dates.join(", ") : "");
     queue.forEach(([id, tr, lay]) => Plotly.newPlot(id, tr, lay, PCFG));

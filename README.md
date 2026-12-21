@@ -28,6 +28,7 @@ Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölç
 - [Hazır binary (OpenShift pod, amd64 / arm64)](#hazır-binary-openshift-pod-amd64--arm64)
 - [CLI](#cli)
 - [Özel rapor](#özel-rapor)
+- [Kapasite planı, maliyet ve CI kapısı](#kapasite-planı-maliyet-ve-ci-kapısı)
 - [Çok hedefli ölçüm](#çok-hedefli-ölçüm)
 - [Sunucu parametre sweep'i](#sunucu-parametre-sweepi)
 - [Endpoint tipleri](#endpoint-tipleri)
@@ -90,17 +91,19 @@ Dikkat edilecekler:
 | Komut | Açıklama |
 |---|---|
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web arayüzü + API. `DATA_DIR` ortam değişkeni de çalışır. Çalıştırmalar data dizininde JSON olarak saklanır (OpenShift'te PVC). |
-| `ibench run -f config.json [-o run.json] [-html report.html]` | Arayüzsüz çalıştırma (CI veya OpenShift Job). Seviye başına özet tablo basar. |
+| `ibench run -f config.json [-o run.json] [-html report.html] [-fail-under N]` | Arayüzsüz çalıştırma (CI veya OpenShift Job). Seviye başına özet tablo basar; config'te `plan` varsa altına kapasite planını da yazar. `-fail-under N`: SLO içi kapasite seviyesi N'in altındaysa çıkış kodu 3. |
 | `ibench run -f multi.json [-o outdir]` | Config'te `targets` varsa: her hedef için bir run (sırayla ya da `"parallel": true` ile aynı anda), `summary.json` + `comparison.html`. Bkz. [Çok hedefli ölçüm](#çok-hedefli-ölçüm). |
 | `ibench sweep -f sweep.json [-o outdir]` | Sunucuyu podman/docker ile her bayrak varyantı için başlat, her birini ölç, `comparison.html` + `summary.json` yaz. Bkz. [Sunucu parametre sweep'i](#sunucu-parametre-sweepi). |
 | `ibench report [-o report.html] run1.json [run2.json ...]` | Tek rapor; birden fazla dosya verirsen karşılaştırma raporu. `-o` yoksa stdout'a yazar (`> report.html` da olur). |
 | `ibench report -f report.json > report.html` | Özel rapor: hangi run dosyaları ve hangi metrikler. Bkz. [Özel rapor](#özel-rapor). |
 | `ibench report -metrics` | `report.json` içinde kullanılabilen metrik adlarını listeler. |
+| `ibench report -csv run1.json [run2.json ...] [-o x.csv]` | HTML yerine CSV: run × seviye başına bir satır. `-f report.json` ile birlikte kullanılırsa `metrics` listesi de sütun olur. |
+| `ibench compare base.json new.json [-max-drop 10]` | İki run'ı karşılaştırır (vLLM/model yükseltmesi sonrası CI için). SLO kapasitesi veya SLO'daki tok/s %N'den fazla düşerse çıkış kodu 3. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Sahte vLLM sunucusu: streaming, batching yavaşlaması, KV cache, `/metrics`. GPU olmadan aracı denemek için. |
 | `ibench version` (`-v`, `--version`) | Sürüm. |
 | `ibench help` (`-h`, `--help`) | Kullanım özeti, çıkış kodu 0. |
 
-`ibench run` çıkış kodları: `0` bitti, `1` ölçüm başarısız/durduruldu veya sonuç dosyası (`-o`, `-html`) yazılamadı, `2` config eksik/geçersiz ya da çıktı dosyası baştan yazılamıyor (hiç istek gönderilmez).
+`ibench run` çıkış kodları: `0` bitti, `1` ölçüm başarısız/durduruldu veya sonuç dosyası (`-o`, `-html`) yazılamadı, `2` config eksik/geçersiz ya da çıktı dosyası baştan yazılamıyor (hiç istek gönderilmez), `3` ölçüm tamam ama `-fail-under` kapısı geçilemedi (çok hedefli config'te herhangi bir hedef eşiğin altındaysa). Öncelik: `1` ve `2`, `3`'ten önce gelir.
 
 ## Özel rapor
 
@@ -125,6 +128,32 @@ Raporu özelleştirmek için run dosyalarını ve görmek istediğin metrikleri 
 - `runs`: 1–8 run dosyası. Düz dosya adı ya da `{"file", "name"}`; `name` rapordaki etiketi değiştirir. Göreli yollar `report.json`'ın klasörüne göredir.
 - `metrics`: her metrik için yüke göre bir grafik (her model bir çizgi) ve seviye bazında tabloda bir sütun. TTFT/TPOT yüzdeliklerinde SLO çizgisi çizilir, p95 SLO'yu aşarsa tabloda kırmızı görünür. Boş bırakırsan standart rapor/karşılaştırma çıkar (yalnız başlık ve etiketler değişir).
 - Bilinmeyen alan, bilinmeyen ya da tekrarlanan metrik hata verir (çıkış kodu 2).
+
+## Kapasite planı, maliyet ve CI kapısı
+
+**Kapasite planı.** Config'e (veya `report.json`'a) `plan` yazarsan SLO içi kapasiteden (`recommend()`: SLO'yu sağlayan en yüksek yük seviyesi; `concurrency` kipinde eşzamanlı kullanıcı, `rate` kipinde istek/s) hedef yük için replika, GPU ve maliyet hesaplanır. Tüm alanlar isteğe bağlıdır:
+
+```json
+"plan": { "target_users": 500, "target_rps": 0, "gpus_per_replica": 1, "gpu_hour_cost": 2.5, "currency": "USD" },
+"gpus": 1
+```
+
+- Gereken replika = `ceil(hedef / replika başına SLO kapasitesi)` (`concurrency` kipinde `target_users`, `rate` kipinde `target_rps` kullanılır). GPU = replika × `gpus_per_replica`.
+- GPU/replika sırası: `plan.gpus_per_replica`, sonra `config.gpus`, sonra `resolved.gpus` (DCGM/nvidia-smi), sonra 1. `config.gpus`, DCGM sayı vermediğinde ölçülen replikanın GPU sayısını elle verir.
+- 1M çıkış token maliyeti = `gpu_hour_cost × gpus_per_replica / (SLO noktasındaki tok/s × 3600) × 1e6`. Saatlik maliyet = GPU × `gpu_hour_cost`.
+- Hiçbir seviye SLO'yu sağlamıyorsa plan "SLO'yu sağlayan yük seviyesi yok" der; sıfıra bölme olmaz.
+- `ibench run` tablonun altına "Kapasite planı" yazar. Raporda (tek run, karşılaştırma ve özel rapor) "Kapasite planı" bölümü çıkar. `report.json` içindeki `plan`, run'ların kendi `config.plan` değerinin yerine geçer.
+
+**CSV.** `ibench report -csv run1.json run2.json -o sonuc.csv`: sütunlar `run, mode, level, slo_capacity` ve ana metrikler (`requests, ok, errors, req_per_s, out_tok_per_s, steady_out_tok_per_s, ttft.p50, ttft.p95, tpot.p50, tpot.p95, e2e.p95, goodput_pct`). `-f report.json` ile `metrics` listesindeki metrikler de eklenir (adlar `ibench report -metrics` ile aynı). Veri yoksa hücre boş kalır.
+
+**CI kapıları** (çıkış kodu 3):
+
+```bash
+./bin/ibench run -f config.json -o run.json -fail-under 32          # SLO kapasitesi 32'nin altındaysa (ya da hiç seviye SLO'da değilse) çıkış 3
+./bin/ibench compare base.json run.json -max-drop 10                  # vLLM / model yükseltmesi sonrası gerileme kontrolü
+```
+
+`compare`, taban ve yeni run için SLO içi kapasite seviyesini, SLO'daki tok/s'yi, tepe tok/s'yi ve ortak seviyelerdeki TTFT p95 ile TPOT p95 değerlerini yan yana ve yüzde değişimle basar. SLO kapasitesi veya SLO'daki tok/s `-max-drop` yüzdesinden (varsayılan 10) fazla düşerse (yeni run'da hiç SLO içi seviye kalmaması dahil) çıkış kodu 3 olur; gecikme satırları bilgi içindir. Yük kipleri farklıysa ya da dosya okunamazsa çıkış kodu 2.
 
 ## Çok hedefli ölçüm
 
@@ -153,7 +182,7 @@ Bir config dosyası birden fazla hedef (model / endpoint) ölçebilir. Ortak aya
 - `"parallel": false` (varsayılan): hedefler sırayla ölçülür. `"parallel": true`: hepsi aynı anda ölçülür; paylaşılan GPU'larda veya ortak bir gateway'de hedeflerin birbirine etkisini ve toplam kapasiteyi görmek için. Bu kipte istemcinin CPU'su ve ağı da paylaşılır; her run dosyasında bir uyarı olur.
 - `-o` bir klasördür (varsayılan `multi-<id>/`). İçine her hedef için `<hedef-adı>.json` (normal run dosyası; `group` alanında grup kimliği, kip ve hedef adları), `summary.json` (hedef başına durum, SLO içi kapasite, o seviyedeki tok/s, tepe tok/s, hata sayısı) ve `comparison.html` (karşılaştırma raporu) yazılır. `-html` bu kipte kullanılmaz.
 - Eşzamanlı grubun raporu başlıkta "aynı anda koşuldu" der ve her yük seviyesinde hedeflerin toplam çıkış tok/s tablosunu gösterir (seviyeler eşleşiyorsa).
-- Çıkış kodu: `0` yalnız tüm hedefler `done` ise, `1` en az bir hedef başarısız/durduruldu, `2` config geçersiz. Ctrl+C tüm hedefleri durdurur; başlamamış hedefler `stopped` olarak kaydedilir.
+- Çıkış kodu: `0` yalnız tüm hedefler `done` ise, `1` en az bir hedef başarısız/durduruldu, `2` config geçersiz, `3` hedeflerden biri `-fail-under` eşiğinin altında (hepsi `done` iken). Ctrl+C tüm hedefleri durdurur; başlamamış hedefler `stopped` olarak kaydedilir.
 - `ibench serve`: `POST /api/runs` aynı config'i kabul eder. Her hedef ayrı bir kayıtlı run olur (kimlik `<grup>-1`, `<grup>-2`, ...), sıradakiler geçmişte "sırada" görünür. Grup bitene kadar yeni test başlatılamaz; gruptaki herhangi bir testi durdurmak tüm grubu durdurur. `IBENCH_NAMESPACES` her hedef için kontrol edilir. Geçmişte grup adı ve "Grubu karşılaştır" bağlantısı görünür. Arayüzdeki form tek hedeflidir; grup API ile başlatılır.
 
 ## Sunucu parametre sweep'i
@@ -597,6 +626,7 @@ Hepsi `ibench mock` demo verisidir.
 - `engine.go`: yük üretimi ve ölçüm
 - `server.go`: HTTP API
 - `report.go`: HTML rapor
+- `capacity.go`: kapasite planı (replika, GPU, maliyet); `compare.go`: `ibench compare`, `-fail-under`, CSV dışa aktarma
 - `mock.go`: sahte vLLM sunucusu
 - `multi.go`: çok hedefli ölçüm (`targets`), `multi.example.json`: örnek config
 - `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config

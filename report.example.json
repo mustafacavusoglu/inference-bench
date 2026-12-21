@@ -4,5 +4,6 @@
     { "file": "results/run-llama.json", "name": "Llama 8B" },
     "results/run-qwen.json"
   ],
-  "metrics": ["out_tok_per_s", "ttft.p95", "tpot.p95", "goodput_pct", "server.kv_cache_max_pct", "gpu.util_mean"]
+  "metrics": ["out_tok_per_s", "ttft.p95", "tpot.p95", "goodput_pct", "server.kv_cache_max_pct", "gpu.util_mean"],
+  "plan": { "target_users": 500, "gpus_per_replica": 1, "gpu_hour_cost": 2.5, "currency": "USD" }
 }

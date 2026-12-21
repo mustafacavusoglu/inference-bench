@@ -48,7 +48,8 @@ func envOr(k, def string) string {
 const usage = `ibench — Inference Bench
 
   ibench serve  [-addr :8080] [-data ./ibench-data]      web UI + API (DATA_DIR env also works)
-  ibench run    -f config.json [-o run.json] [-html report.html]
+  ibench run    -f config.json [-o run.json] [-html report.html] [-fail-under N]
+                                                          exit 3 if the SLO capacity level is below N (or no level meets the SLO)
   ibench run    -f multi.json [-o outdir]                 config with "targets": one run per target (in order, or
                                                           all at once with "parallel": true), writes <target>.json,
                                                           summary.json and comparison.html into outdir
@@ -57,6 +58,8 @@ const usage = `ibench — Inference Bench
   ibench report run.json [run2.json ...] > report.html    one run, or a comparison
   ibench report -f report.json > report.html              custom report: chosen run files and metrics
   ibench report [-o report.html] ...                      write to a file instead of stdout
+  ibench report -csv run.json [run2.json ...] [-o x.csv]  one CSV row per run x level (with -f: the metrics of report.json too)
+  ibench compare base.json new.json [-max-drop 10]        regression gate: exit 3 if SLO capacity or tok/s at SLO fell > N %
   ibench report -metrics                                  list the metric names for report.json
   ibench mock   [-addr :8000] [-model mock-model] [-speed 1]   fake vLLM server for demos/tests
   ibench version                                          (also -v, --version)
@@ -93,8 +96,9 @@ func main() {
 		cfgPath := fs.String("f", "", "config JSON file (required)")
 		out := fs.String("o", "", "run JSON output (default run-<id>.json)")
 		html := fs.String("html", "", "also write an HTML report")
+		failUnder := fs.Float64("fail-under", 0, "exit 3 if the SLO capacity level is below this (CI gate)")
 		fs.Parse(os.Args[2:])
-		os.Exit(runCLI(*cfgPath, *out, *html))
+		os.Exit(runCLIGate(*cfgPath, *out, *html, *failUnder))
 	case "sweep":
 		cfgPath := fs.String("f", "", "sweep config JSON file (required)")
 		out := fs.String("o", "", "output directory (default sweep-<id>)")
@@ -104,8 +108,14 @@ func main() {
 		spec := fs.String("f", "", "report file: title, run files, metrics (see README)")
 		list := fs.Bool("metrics", false, "list the metric names for a report file")
 		out := fs.String("o", "", "write the report to this file (default stdout)")
-		fs.Parse(os.Args[2:])
-		os.Exit(reportCLI(*spec, *list, *out, fs.Args()))
+		asCSV := fs.Bool("csv", false, "write CSV (one row per run x level) instead of HTML")
+		files, _ := parseInterspersed(fs, os.Args[2:])
+		if *asCSV {
+			os.Exit(reportCSVCLI(*spec, *out, files))
+		}
+		os.Exit(reportCLI(*spec, *list, *out, files))
+	case "compare":
+		os.Exit(compareCLI(os.Args[2:]))
 	case "mock":
 		addr := fs.String("addr", ":8000", "listen address")
 		model := fs.String("model", "mock-model", "model id")
@@ -210,7 +220,10 @@ func checkWritable(path string) error {
 	return os.Remove(f.Name())
 }
 
-func runCLI(cfgPath, out, html string) int {
+func runCLI(cfgPath, out, html string) int { return runCLIGate(cfgPath, out, html, 0) }
+
+// runCLIGate is runCLI with the -fail-under gate: exit 3 when the SLO capacity level is below failUnder.
+func runCLIGate(cfgPath, out, html string, failUnder float64) int {
 	if cfgPath == "" {
 		log.Print("config dosyası gerekli: -f config.json")
 		return 2
@@ -224,7 +237,7 @@ func runCLI(cfgPath, out, html string) int {
 		log.Print(err)
 		return 2
 	} else if multi {
-		return multiCLI(mc, out, html)
+		return multiCLI(mc, out, html, failUnder)
 	}
 	cfg, err := parseConfig(b)
 	if err != nil {
@@ -260,6 +273,7 @@ func runCLI(cfgPath, out, html string) int {
 
 	r := rn.run
 	printStages(os.Stdout, r)
+	printPlan(os.Stdout, r, nil)
 	for _, w := range r.Warnings {
 		log.Print("uyarı: ", w)
 	}
@@ -279,6 +293,10 @@ func runCLI(cfgPath, out, html string) int {
 			log.Print("hata: ", *r.Error)
 		}
 		return 1
+	}
+	if code == 0 && underCapacity(r, failUnder) {
+		logUnder(r, failUnder)
+		return exitGate
 	}
 	return code
 }
@@ -347,7 +365,7 @@ func printStages(w io.Writer, r *Run) {
 }
 
 // multiCLI runs a config with "targets": out is a directory with <target>.json, summary.json and comparison.html.
-func multiCLI(mc MultiConfig, out, html string) int {
+func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
 	if html != "" {
 		log.Print("targets olan config'de -html kullanılmaz: karşılaştırma raporu <çıktı dizini>/comparison.html dosyasına yazılır")
 		return 2
@@ -388,7 +406,7 @@ func multiCLI(mc MultiConfig, out, html string) int {
 
 	sum := GroupSummary{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Created: nowISO()}
 	var runs [][]byte
-	code := 0
+	code, under := 0, false
 	for i, rn := range rns {
 		b := rn.run.JSON() // snapshot: telemetry may still be finishing
 		var r Run
@@ -400,6 +418,11 @@ func multiCLI(mc MultiConfig, out, html string) int {
 		fmt.Printf("\n%s (%s)\n", r.Name, r.Status)
 		if len(r.Stages) > 0 {
 			printStages(os.Stdout, &r)
+			printPlan(os.Stdout, &r, nil)
+		}
+		if r.Status == "done" && underCapacity(&r, failUnder) {
+			logUnder(&r, failUnder)
+			under = true
 		}
 		for _, w := range r.Warnings {
 			if w != fmt.Sprintf(parallelWarning, len(rns)) { // logged once above
@@ -426,5 +449,8 @@ func multiCLI(mc MultiConfig, out, html string) int {
 		}
 	}
 	log.Printf("çıktılar: %s (summary.json, comparison.html, <hedef>.json)", out)
+	if code == 0 && under {
+		return exitGate
+	}
 	return code
 }

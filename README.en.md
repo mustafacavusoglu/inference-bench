@@ -28,6 +28,7 @@ Only one benchmark runs at a time. Parallel runs would distort each other's meas
 - [Prebuilt binaries (OpenShift pod, amd64 / arm64)](#prebuilt-binaries-openshift-pod-amd64--arm64)
 - [CLI](#cli)
 - [Custom report](#custom-report)
+- [Capacity plan, cost and CI gating](#capacity-plan-cost-and-ci-gating)
 - [Multi-target runs](#multi-target-runs)
 - [Server parameter sweep](#server-parameter-sweep)
 - [Endpoint types](#endpoint-types)
@@ -90,17 +91,19 @@ Notes:
 | Command | Description |
 |---|---|
 | `ibench serve [-addr :8080] [-data ./ibench-data]` | Web UI + API. The `DATA_DIR` environment variable also works. Runs are stored as JSON under the data dir (a PVC on OpenShift). |
-| `ibench run -f config.json [-o run.json] [-html report.html]` | Headless run (CI or an OpenShift Job). Prints a per-level summary table. |
+| `ibench run -f config.json [-o run.json] [-html report.html] [-fail-under N]` | Headless run (CI or an OpenShift Job). Prints a per-level summary table, and the capacity plan below it when the config has `plan`. `-fail-under N`: exit code 3 when the SLO capacity level is below N. |
 | `ibench run -f multi.json [-o outdir]` | When the config has `targets`: one run per target (one after another, or all at once with `"parallel": true`), `summary.json` + `comparison.html`. See [Multi-target runs](#multi-target-runs). |
 | `ibench sweep -f sweep.json [-o outdir]` | Start the server in podman/docker once per flag variant, benchmark each, write `comparison.html` + `summary.json`. See [Server parameter sweep](#server-parameter-sweep). |
 | `ibench report [-o report.html] run1.json [run2.json ...]` | One report, or a comparison report when you pass several files. Without `-o` it writes to stdout (`> report.html` also works). |
 | `ibench report -f report.json > report.html` | Custom report: which run files and which metrics. See [Custom report](#custom-report). |
 | `ibench report -metrics` | Lists the metric names you can use in `report.json`. |
+| `ibench report -csv run1.json [run2.json ...] [-o x.csv]` | CSV instead of HTML: one row per run x level. With `-f report.json`, the `metrics` list become columns too. |
+| `ibench compare base.json new.json [-max-drop 10]` | Compares two runs (for CI after a vLLM or model upgrade). Exit code 3 if SLO capacity or tok/s at the SLO fell by more than N %. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Fake vLLM server: streaming, batching slowdown, KV cache, `/metrics`. For trying the tool without a GPU. |
 | `ibench version` (`-v`, `--version`) | Version. |
 | `ibench help` (`-h`, `--help`) | Usage summary, exit code 0. |
 
-Exit codes of `ibench run`: `0` done, `1` the benchmark failed or was stopped, or a result file (`-o`, `-html`) could not be written, `2` the config is missing or not valid, or an output file is not writable from the start (no request is sent).
+Exit codes of `ibench run`: `0` done, `1` the benchmark failed or was stopped, or a result file (`-o`, `-html`) could not be written, `2` the config is missing or not valid, or an output file is not writable from the start (no request is sent), `3` the run is complete but the `-fail-under` gate failed (for a multi-target config: any target is under the limit). `1` and `2` win over `3`.
 
 ## Custom report
 
@@ -125,6 +128,32 @@ To customise the report, write the run files and the metrics you want to see int
 - `runs`: 1–8 run files. A plain file name or `{"file", "name"}`; `name` changes the label in the report. Relative paths are relative to the folder of `report.json`.
 - `metrics`: one chart over load per metric (one line per model) and one column in the per-level table. TTFT/TPOT percentiles get the SLO line; a p95 above the SLO is red in the table. Leave it empty to get the standard report or comparison (only the title and labels change).
 - An unknown field, or an unknown or repeated metric, is an error (exit code 2).
+
+## Capacity plan, cost and CI gating
+
+**Capacity plan.** Put `plan` in the config (or in `report.json`) and ibench turns the SLO capacity (`recommend()`: the highest load level within the SLO; concurrent users in `concurrency` mode, requests/s in `rate` mode) into replicas, GPUs and cost for a target load. All fields are optional:
+
+```json
+"plan": { "target_users": 500, "target_rps": 0, "gpus_per_replica": 1, "gpu_hour_cost": 2.5, "currency": "USD" },
+"gpus": 1
+```
+
+- Replicas needed = `ceil(target / SLO capacity per replica)` (`target_users` in `concurrency` mode, `target_rps` in `rate` mode). GPUs = replicas x `gpus_per_replica`.
+- GPUs per replica: `plan.gpus_per_replica`, else `config.gpus`, else `resolved.gpus` (DCGM / nvidia-smi), else 1. `config.gpus` gives the GPU count of the measured replica by hand when DCGM reports none.
+- Cost per 1M output tokens = `gpu_hour_cost x gpus_per_replica / (tok/s at the SLO point x 3600) x 1e6`. Cost per hour = GPUs x `gpu_hour_cost`.
+- If no level meets the SLO, the plan says so (no division by zero).
+- `ibench run` prints a "Kapasite planı" block under the table. The report (single run, comparison and custom report) gets a "Kapasite planı" section. A `plan` in `report.json` replaces the `config.plan` of the runs.
+
+**CSV.** `ibench report -csv run1.json run2.json -o result.csv`: columns `run, mode, level, slo_capacity` and the main metrics (`requests, ok, errors, req_per_s, out_tok_per_s, steady_out_tok_per_s, ttft.p50, ttft.p95, tpot.p50, tpot.p95, e2e.p95, goodput_pct`). With `-f report.json` the metrics of its `metrics` list are added (same names as `ibench report -metrics`). A missing value is an empty cell.
+
+**CI gates** (exit code 3):
+
+```bash
+./bin/ibench run -f config.json -o run.json -fail-under 32     # exit 3 if SLO capacity < 32 (or no level meets the SLO)
+./bin/ibench compare base.json run.json -max-drop 10            # regression check after a vLLM / model upgrade
+```
+
+`compare` prints SLO capacity level, tok/s at the SLO, peak tok/s, and TTFT p95 and TPOT p95 at the shared levels for the base and the new run, with the percent change. If SLO capacity or tok/s at the SLO fell by more than `-max-drop` percent (default 10; this includes a new run with no level in the SLO), the exit code is 3. The latency rows are for information only. Different load modes or an unreadable file give exit code 2.
 
 ## Multi-target runs
 
@@ -153,7 +182,7 @@ One config file can measure several targets (models / endpoints). The shared set
 - `"parallel": false` (default): the targets run one after another. `"parallel": true`: all run at the same time, to see how targets on shared GPUs or behind one gateway affect each other and what the total capacity is. The client CPU and network are shared too; every run file gets a warning.
 - `-o` is a directory (default `multi-<id>/`). It gets `<target-name>.json` per target (a normal run file; the `group` field holds the group id, the mode and the target names), `summary.json` (per target: status, SLO capacity, tok/s at that level, peak tok/s, error count) and `comparison.html` (the comparison report). `-html` is not used in this mode.
 - The report of a parallel group says "aynı anda koşuldu" (ran at the same time) in the subtitle and shows the total output tok/s of all targets at each load level (when the levels match).
-- Exit code: `0` only if all targets are `done`, `1` if a target failed or was stopped, `2` for an invalid config. Ctrl+C stops all targets; targets that did not start are saved as `stopped`.
+- Exit code: `0` only if all targets are `done`, `1` if a target failed or was stopped, `2` for an invalid config, `3` if a target is under the `-fail-under` limit (all targets `done`). Ctrl+C stops all targets; targets that did not start are saved as `stopped`.
 - `ibench serve`: `POST /api/runs` accepts the same config. Each target becomes its own stored run (id `<group>-1`, `<group>-2`, ...); waiting targets show as "sırada" (queued) in the history. No new test can start until the group is done; stopping any run of the group stops the whole group. `IBENCH_NAMESPACES` is checked for every target. The history shows the group name and a "Grubu karşılaştır" (compare group) link. The UI form makes single-target runs; start a group through the API.
 
 ## Server parameter sweep
@@ -612,6 +641,7 @@ All are demo data from `ibench mock`.
 - `engine.go`: load generation and measurement
 - `server.go`: HTTP API
 - `report.go`: HTML report
+- `capacity.go`: capacity plan (replicas, GPUs, cost); `compare.go`: `ibench compare`, `-fail-under`, CSV export
 - `mock.go`: fake vLLM server
 - `multi.go`: multi-target runs (`targets`), `multi.example.json`: example config
 - `sweep.go`: server parameter sweep (`ibench sweep`), `sweep.example.json`: example config

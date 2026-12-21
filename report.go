@@ -98,6 +98,7 @@ type reportSpec struct {
 	Title   string    `json:"title"`
 	Runs    []specRun `json:"runs"`
 	Metrics []string  `json:"metrics"`
+	Plan    *PlanCfg  `json:"plan,omitempty"` // capacity plan for the report (capacity.go); overrides config.plan of the runs
 }
 
 // specRun is "run.json" or {"file": "run.json", "name": "label in the report"}.
@@ -163,7 +164,11 @@ func loadReportSpec(path string) (runs [][]byte, view []byte, err error) {
 		Title   string      `json:"title"`
 		Names   []string    `json:"names"`
 		Metrics []metricDef `json:"metrics"`
-	}{Title: sp.Title, Metrics: []metricDef{}}
+		Plan    *PlanCfg    `json:"plan,omitempty"`
+	}{Title: sp.Title, Metrics: []metricDef{}, Plan: sp.Plan}
+	if err := validatePlanCfg(sp.Plan); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
 	for _, r := range sp.Runs {
 		if r.File == "" {
 			return nil, nil, fmt.Errorf("%s: runs içinde dosya adı boş", path)

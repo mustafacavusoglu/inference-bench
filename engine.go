@@ -106,6 +106,10 @@ type Config struct {
 	Seed int64 `json:"seed,omitempty"`
 	// Labels describe the setup of this run (gpu, node_arch, quant, tp, ...); shown in reports and the run list.
 	Labels map[string]string `json:"labels,omitempty"`
+	// GPUs is the GPU count of the measured replica when DCGM / nvidia-smi gives none; used by the capacity plan (capacity.go).
+	GPUs int `json:"gpus,omitempty"`
+	// Plan asks for a capacity plan (replicas, GPUs, cost) for a target load; see capacity.go.
+	Plan *PlanCfg `json:"plan,omitempty"`
 }
 
 // parseConfig unmarshals over defaults, so omitted fields keep sensible values.
@@ -173,6 +177,9 @@ func (c Config) validate() error {
 		return err
 	}
 	if err := validateLabels(c.Labels); err != nil {
+		return err
+	}
+	if err := validatePlan(c); err != nil {
 		return err
 	}
 	for _, v := range l.Levels {
