@@ -37,6 +37,9 @@ var targetKeys = map[string]bool{"name": true, "endpoint": true, "model": true, 
 
 var slugRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
+// trASCII keeps Turkish names readable in file names ("giriş 1024" → giris-1024, not giri-1024).
+var trASCII = strings.NewReplacer("ç", "c", "Ç", "C", "ğ", "g", "Ğ", "G", "ı", "i", "İ", "I", "ö", "o", "Ö", "O", "ş", "s", "Ş", "S", "ü", "u", "Ü", "U")
+
 // parseMulti reads a config with "targets". ok is false when the config has no "targets" key (a normal config).
 // Every target is the shared config deep-merged with the target object, parsed by parseConfig,
 // so defaults and validation are the same as for a single run.
@@ -112,7 +115,7 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 			return mc, true, fmt.Errorf("targets[%d]: hedef adı tekrar ediyor: %q", i, cfg.Name)
 		}
 		names[cfg.Name] = true
-		slug := strings.Trim(slugRe.ReplaceAllString(cfg.Name, "-"), "-.")
+		slug := strings.Trim(slugRe.ReplaceAllString(trASCII.Replace(cfg.Name), "-"), "-.")
 		slug = slug[:min(len(slug), 60)]
 		if slug == "" {
 			slug = "hedef"

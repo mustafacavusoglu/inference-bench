@@ -1979,7 +1979,9 @@ func (rn *Runner) execute(ctx context.Context) error {
 		// /metrics behind a multi-replica Service answers from a random pod, and a shared server has other
 		// traffic: then the counters do not match what ibench sent and the breakdown would be wrong.
 		if d := counterDelta(m0, m1, "vllm:e2e_request_latency_seconds_count"); s.Server != nil && d != nil {
-			if sent := float64(len(results)); *d < 0 || math.Abs(*d-sent) > math.Max(0.1*sent, 2) {
+			if sent := float64(len(results)); *d == 0 && rn.cfg.itemsAPI() {
+				s.Server = nil // the server does not count embedding/rerank requests in this histogram: no breakdown, nothing wrong
+			} else if *d < 0 || math.Abs(*d-sent) > math.Max(0.1*sent, 2) {
 				rn.warn(fmt.Sprintf("Seviye %g: vLLM /metrics %.0f biten istek saydı, ibench %d istek gönderdi; metrikler büyük olasılıkla "+
 					"birden çok pod'dan geliyor ya da başka trafik içeriyor. Bu seviyenin sunucu kırılımı atlandı "+
 					"(endpoint.metrics_url'i tek bir pod'a yöneltin)", level, *d, len(results)))
