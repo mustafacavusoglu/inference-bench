@@ -178,7 +178,7 @@ func TestServerDeltaAndInTokens(t *testing.T) {
 		{OK: true, Start: t0, Arrival: t0, First: t0.Add(time.Millisecond), Last: t0.Add(2 * time.Millisecond), In: 100, Out: 2},
 		{OK: true, Start: t0, Arrival: t0, First: t0.Add(time.Millisecond), Last: t0.Add(2 * time.Millisecond), In: -1, Out: 2},
 	}
-	if s := summarize(1, res, SLO{1000, 1000}); s.InTokensMean != 100 {
+	if s := summarize(1, res, SLO{TTFTms: 1000, TPOTms: 1000}); s.InTokensMean != 100 {
 		t.Fatal("in_tokens_mean must divide by requests with usage", s.InTokensMean)
 	}
 }

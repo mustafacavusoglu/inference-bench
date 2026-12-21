@@ -147,7 +147,7 @@ func (rn *Runner) checkLength(maxLen *int) error {
 	if maxLen == nil || (ds.Type != "synthetic" && ds.Type != "multiturn") {
 		return nil
 	}
-	need, what := ds.InputTokens+ds.SharedPrefixTokens+ds.OutputTokens, "Giriş+çıkış"
+	need, what := rn.cfg.tokensNeeded(), "Giriş+çıkış" // embeddings/rerank: no output tokens (embed.go)
 	if ds.Type == "multiturn" {
 		need, what = ds.SharedPrefixTokens+ds.Turns*(ds.InputTokens+ds.OutputTokens), fmt.Sprintf("Son turda geçmiş+çıkış (%d tur)", ds.Turns)
 	}

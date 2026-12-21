@@ -81,6 +81,10 @@ func compareCLI(args []string) int {
 			return 2
 		}
 	}
+	if rs[0].Config.apiKind() != rs[1].Config.apiKind() {
+		log.Printf("API türleri farklı (%s / %s): karşılaştırılamaz", rs[0].Config.apiKind(), rs[1].Config.apiKind())
+		return 2
+	}
 	if rs[0].Config.Load.Mode != rs[1].Config.Load.Mode {
 		log.Printf("yük modları farklı (%s / %s): karşılaştırılamaz", rs[0].Config.Load.Mode, rs[1].Config.Load.Mode)
 		return 2
@@ -123,10 +127,18 @@ func compareRuns(w io.Writer, base, cur *Run, maxDrop float64) (failed bool) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s%s\t\n", label, num(a, f), num(b, f), ch, flag)
 	}
 	row("SLO içi kapasite seviyesi", bc.RecLevel, nc.RecLevel, "%g", true)
-	row("SLO'da çıkış tok/s", bc.RecOutTokPerS, nc.RecOutTokPerS, "%.0f", true)
-	row("tepe çıkış tok/s", bc.PeakOutTokPerS, nc.PeakOutTokPerS, "%.0f", false)
+	if base.Config.itemsAPI() { // embeddings / rerank: items per second and E2E instead of tok/s and TTFT
+		row("SLO'da öğe/s", bc.RecItemsPerS, nc.RecItemsPerS, "%.1f", true)
+		row("tepe öğe/s", bc.PeakItemsPerS, nc.PeakItemsPerS, "%.1f", false)
+	} else {
+		row("SLO'da çıkış tok/s", bc.RecOutTokPerS, nc.RecOutTokPerS, "%.0f", true)
+		row("tepe çıkış tok/s", bc.PeakOutTokPerS, nc.PeakOutTokPerS, "%.0f", false)
+	}
 	for _, bs := range base.Stages {
 		for _, ns := range cur.Stages {
+			if bs.Level == ns.Level && bs.ItemsPerS != nil && ns.ItemsPerS != nil && bs.E2E != nil && ns.E2E != nil {
+				row(fmt.Sprintf("E2E p95 ms @ %g", bs.Level), &bs.E2E.P95, &ns.E2E.P95, "%.0f", false)
+			}
 			if bs.Level != ns.Level || bs.TTFT == nil || ns.TTFT == nil {
 				continue
 			}

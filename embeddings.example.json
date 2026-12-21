@@ -1,0 +1,15 @@
+{
+  "name": "bge-m3 embeddings on my-gpu",
+  "api": "embeddings",
+  "labels": { "gpu": "L4", "model_kind": "embedding" },
+  "endpoint": {
+    "type": "url",
+    "url": "http://bge-m3.my-namespace.svc.cluster.local:8000"
+  },
+  "model": "",
+  "dataset": { "type": "synthetic", "input_tokens": 512, "batch_size": 16 },
+  "load": { "mode": "concurrency", "levels": [1, 2, 4, 8, 16, 32], "requests_per_stage": 100 },
+  "slo": { "e2e_ms": 1000 },
+  "gpus": 1,
+  "plan": { "target_users": 100, "gpus_per_replica": 1, "gpu_hour_cost": 1.2, "currency": "USD" }
+}

@@ -73,6 +73,9 @@ type DatasetCfg struct {
 	ThinkTimeMs float64 `json:"think_time_ms,omitempty"`
 	// InputTokensSweep makes one run per input length (inputsweep.go); parseMulti removes it
 	InputTokensSweep []int `json:"input_tokens_sweep,omitempty"`
+	// api "embeddings": texts per request. api "rerank": documents per request (embed.go).
+	BatchSize int `json:"batch_size,omitempty"`
+	Documents int `json:"documents,omitempty"`
 }
 
 type LoadCfg struct {
@@ -94,6 +97,8 @@ type LoadCfg struct {
 type SLO struct {
 	TTFTms float64 `json:"ttft_ms"`
 	TPOTms float64 `json:"tpot_ms"`
+	// E2Ems replaces TTFT/TPOT for api embeddings/rerank: p95 end-to-end time (embed.go).
+	E2Ems float64 `json:"e2e_ms,omitempty"`
 }
 
 type PromCfg struct {
@@ -129,6 +134,8 @@ type Config struct {
 	Models     []ModelWeight   `json:"models,omitempty"`
 	Tools      json.RawMessage `json:"tools,omitempty"`
 	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+	// API: "chat" (default, streaming chat completions) | "embeddings" | "rerank" (embed.go).
+	API string `json:"api,omitempty"`
 }
 
 // parseConfig unmarshals over defaults, so omitted fields keep sensible values.
@@ -162,6 +169,7 @@ func parseConfig(b []byte) (Config, error) {
 			sc.MaxSteps = 8
 		}
 	}
+	c.applyAPIDefaults()
 	return c, c.validate()
 }
 
@@ -232,6 +240,9 @@ func (c Config) validate() error {
 		return err
 	}
 	if err := validateSession(c); err != nil {
+		return err
+	}
+	if err := c.validateAPI(); err != nil {
 		return err
 	}
 	for _, v := range l.Levels {
@@ -316,6 +327,9 @@ type Stage struct {
 	ByModel       []ModelStat  `json:"by_model,omitempty"`      // config.models: per-model breakdown (workload.go)
 	ToolCallPct   *float64     `json:"tool_call_pct,omitempty"` // with tools: % of OK requests whose answer had tool_calls
 	ByTurn        []TurnStats  `json:"by_turn,omitempty"`       // multiturn only: one entry per turn of the session
+	// ItemsPerS: texts (embeddings) or documents (rerank) per second; set only by api embeddings/rerank,
+	// whose stages have no ttft/tpot (embed.go). meetsSLO uses it to pick the E2E SLO.
+	ItemsPerS *float64 `json:"items_per_s,omitempty"`
 }
 
 type TSPoint struct {
@@ -1040,6 +1054,9 @@ func minT(a, b time.Time) time.Time {
 
 // meetsSLO: p95 TTFT and p95 TPOT within the SLO and at most 1% errors. recommend and load.search use it.
 func meetsSLO(s *Stage, slo SLO) bool {
+	if s.ItemsPerS != nil { // embeddings / rerank: p95 E2E ≤ slo.e2e_ms
+		return meetsSLOItems(s, slo)
+	}
 	return s.TTFT != nil && float64(s.Errors) <= 0.01*float64(s.Requests) &&
 		s.TTFT.P95 <= slo.TTFTms && (s.TPOT == nil || s.TPOT.P95 <= slo.TPOTms)
 }
@@ -1197,6 +1214,9 @@ func (rn *Runner) Run(ctx context.Context) {
 }
 
 func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time.Time) (r Result) {
+	if rn.cfg.itemsAPI() {
+		return rn.sendItems(ctx, rq, arrival)
+	}
 	body := map[string]any{"model": rn.model, "messages": rq.Messages, "max_tokens": rq.MaxTokens,
 		"stream": true, "stream_options": map[string]any{"include_usage": true}}
 	if ignoreEOS {
@@ -1378,6 +1398,9 @@ func (rn *Runner) draw(n int) int {
 }
 
 func (rn *Runner) buildPool(n int) ([]Req, error) {
+	if rn.cfg.itemsAPI() {
+		return rn.buildItemsPool(n)
+	}
 	ds := rn.cfg.Dataset
 	pool := make([]Req, 0, n)
 	switch ds.Type {
@@ -1657,6 +1680,9 @@ func maxOf(xs []float64) float64 {
 
 // calibrate measures tokens/word with two tiny requests (no tokenizer download) and checks ignore_eos support.
 func (rn *Runner) calibrate(ctx context.Context) error {
+	if rn.cfg.itemsAPI() {
+		return rn.calibrateItems(ctx)
+	}
 	mk := func(words, maxTok int) Req {
 		return Req{Messages: []Message{{"user", rn.words(words)}}, MaxTokens: maxTok}
 	}
@@ -1935,7 +1961,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 			return Stage{}, ctx.Err()
 		}
 		m1 := rn.scrapeNow(ctx)
-		s := summarize(level, results, cfg.SLO)
+		s := rn.summarizeStage(level, results)
 		workloadStage(cfg, &s, results) // by_model, tool_call_pct (workload.go)
 		s.ByTurn = byTurn(results)
 		s.TStart, s.TEnd = round(w0.Sub(rn.t0).Seconds(), 1), round(w1.Sub(rn.t0).Seconds(), 1)

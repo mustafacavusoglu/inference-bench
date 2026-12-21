@@ -26,6 +26,7 @@ type mockServer struct {
 	cond             *sync.Cond
 	running, waiting int
 	kv               int
+	pool             int                   // embeddings / rerank requests in flight
 	hist             map[string][2]float64 // name -> sum, count
 	byModel          map[string]int        // requests per "model" field
 	lastBody         []byte                // the last chat request body, for tests
@@ -56,6 +57,9 @@ func (m *mockServer) handler() http.Handler {
 		json.NewEncoder(w).Encode(map[string]any{"data": data})
 	})
 	mux.HandleFunc("POST /v1/chat/completions", m.chat)
+	mux.HandleFunc("POST /v1/embeddings", m.embeddings)
+	mux.HandleFunc("POST /v1/rerank", m.rerank)
+	mux.HandleFunc("POST /rerank", m.rerank)
 	mux.HandleFunc("GET /metrics", m.metrics)
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"version":"0.0.0-mock"}`) })
 	return mux

@@ -34,6 +34,7 @@ Only one benchmark runs at a time. Parallel runs would distort each other's meas
 - [Server parameter sweep](#server-parameter-sweep)
 - [Endpoint types](#endpoint-types)
 - [Load and prompt settings](#load-and-prompt-settings)
+- [Embeddings and rerank benchmarks](#embeddings-and-rerank-benchmarks)
 - [Metrics and how they are measured](#metrics-and-how-they-are-measured)
 - [Report](#report)
 - [Config example](#config-example)
@@ -382,6 +383,25 @@ For endpoints behind an API gateway, with tenant routing, a non-Bearer auth head
 - `tools` (JSON array, ≤ 64 KB) and `tool_choice` are sent with every request. `stages[].tool_call_pct` is the share of successful requests whose answer streamed `tool_calls`. Tool-call deltas count as answer tokens, so TTFT is the time to the first content *or* tool-call token. Ready example: `tools.example.json`.
 - `dataset.images` (`count` 1–8, `width`/`height` 16–2048 px, default 512) turns every user message into content parts: the text, then `count` generated PNG data URLs (a grid of random colour blocks from the run seed, different for every request). Calibration (tokens/word) is text only, so the input token numbers of image requests come only from the server's `usage`; `input_tokens` sets the text part only.
 - `ibench mock -lora sql-lora` lists extra model ids; the mock answers with `tool_calls` when `tools` are present and accepts image parts.
+
+## Embeddings and rerank benchmarks
+
+RAG also serves embedding and reranker models with vLLM. Set `"api": "embeddings"` or `"api": "rerank"` and `ibench` measures these endpoints instead of chat (default `"api": "chat"`). Example config: `embeddings.example.json`. You set `api` yourself; it is not auto-detected.
+
+| `api` | Request | Items per request | Setting |
+|---|---|---|---|
+| `embeddings` | `POST /v1/embeddings` `{model, input: [texts]}` | `dataset.batch_size` texts (default 1) | Each text is `dataset.input_tokens` long |
+| `rerank` | `POST /v1/rerank` `{model, query, documents: [...]}` | `dataset.documents` documents (default 16) | Each document is `dataset.input_tokens` long; the query is short (at most 32 tokens) |
+
+- The answer is not streamed: only the end-to-end time (E2E) is measured. There is no TTFT, TPOT or ITL (`null` in the run file). Throughput: requests/s, **items/s** (`stages[].items_per_s`, texts or documents) and input tokens/s (`usage.prompt_tokens`; for rerank `usage.total_tokens`; empty when the server sends no usage).
+- The **SLO** is `slo.e2e_ms` (default 1000): a level is in the SLO when p95 E2E is within it and errors are at most 1%. `slo.ttft_ms` / `slo.tpot_ms` are not used for these kinds. The report, `ibench compare`, `-fail-under`, the capacity plan and `load.search` use the same rule.
+- The answer is validated: `data[].embedding` must be non-empty number arrays and their count must equal `batch_size`; for rerank the `results[]` count must equal `documents`, with valid, unique `index` values. A mismatch counts as a failed request.
+- Every text/document starts with random words (a nonce), so the prefix cache cannot skip the work. `dataset.type` must be `synthetic`. `ignore_eos`, `output_tokens` and `shared_prefix_tokens` have no effect for these kinds.
+- Calibration: the chat calibration (`max_tokens`, `ignore_eos`) is skipped. Tokens per word come from the `usage` of two small embedding/rerank requests; without usage it assumes 1.3 and warns.
+- Report: KPIs (SLO capacity, items/s at the SLO, peak items/s, single-user E2E p50); charts for items/s, E2E p50/p95/p99 (with the SLO line), goodput and the E2E distribution; the stage table. No TTFT/TPOT/ITL charts. The CLI table has `öğe/s` (items/s) and `E2E` columns.
+- `ibench compare` refuses two runs with different `api` kinds (exit code 2). A custom report can use the `items_per_s` metric.
+- The web UI has an "API türü" select (Sohbet / Embedding / Rerank) that shows the batch/documents field and the E2E SLO field.
+- `ibench mock` serves these endpoints too: latency grows with batch size and load.
 
 ## Metrics and how they are measured
 
@@ -771,7 +791,8 @@ All are demo data from `ibench mock`.
 - `server_ui.go`: the UI's history list (search, paging, cache), download, import and custom report routes
 - `report.go`: HTML report
 - `capacity.go`: capacity plan (replicas, GPUs, cost); `compare.go`: `ibench compare`, `-fail-under`, CSV export
-- `mock.go`: fake vLLM server
+- `mock.go`, `mock_pooled.go`: fake vLLM server (chat; embeddings and rerank)
+- `embed.go`: embeddings and rerank benchmarks (`api`), `embeddings.example.json`: example config
 - `multi.go`: multi-target runs (`targets`), `multi.example.json`: example config
 - `session.go`: multi-turn chat sessions (`dataset.type: "multiturn"`), `multiturn.example.json`: example config; `inputsweep.go`: input-length sweep (`dataset.input_tokens_sweep`)
 - `search.go`: SLO-driven capacity search (`load.search`), `search.example.json`: example config

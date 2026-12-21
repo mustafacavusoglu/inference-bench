@@ -336,12 +336,21 @@ type Capacity struct {
 	RecTTFTp95     *float64 `json:"recommended_ttft_p95_ms,omitempty"`
 	RecTPOTp95     *float64 `json:"recommended_tpot_p95_ms,omitempty"`
 	PeakOutTokPerS *float64 `json:"peak_out_tok_per_s,omitempty"`
+	// embeddings / rerank runs (embed.go): E2E p95 and items per second instead of TTFT/TPOT and tok/s
+	RecE2Ep95     *float64 `json:"recommended_e2e_p95_ms,omitempty"`
+	RecItemsPerS  *float64 `json:"recommended_items_per_s,omitempty"`
+	PeakItemsPerS *float64 `json:"peak_items_per_s,omitempty"`
 }
 
 func capacityOf(r *Run) (c Capacity) {
 	if rec := recommend(r); rec != nil {
 		c.RecLevel, c.RecOutTokPerS = pf(rec.Level), pf(rec.OutTokPerS)
-		c.RecTTFTp95 = pf(rec.TTFT.P95)
+		if rec.TTFT != nil {
+			c.RecTTFTp95 = pf(rec.TTFT.P95)
+		}
+		if rec.ItemsPerS != nil && rec.E2E != nil {
+			c.RecE2Ep95 = pf(rec.E2E.P95)
+		}
 		if rec.TPOT != nil {
 			c.RecTPOTp95 = pf(rec.TPOT.P95)
 		}
@@ -351,6 +360,7 @@ func capacityOf(r *Run) (c Capacity) {
 			c.PeakOutTokPerS = pf(s.OutTokPerS)
 		}
 	}
+	c.RecItemsPerS, c.PeakItemsPerS = itemsCapacity(r)
 	return c
 }
 
