@@ -111,8 +111,8 @@ function insights(run) {
     out.push(`Tek kullanıcı, yanıtı saniyede ~${f(st[0].user_tok_per_s)} token hızında görür (insan okuma hızı ~5–10 token/s).`);
   const cq = Math.max(0, ...st.map(s => g(s, "client_queue", "p95") || 0));
   if (cq > 10)
-    out.push(`İstemci eşzamanlılık sınırı (max_concurrency) nedeniyle istekler gönderilmeden önce p95 ${f(cq)} ms bekledi; ` +
-      `gerçek kullanıcı gecikmesi raporlanandan yüksek olabilir — max_concurrency'yi artırın.`);
+    out.push(`İstemci eşzamanlılık sınırı (max_concurrency) nedeniyle istekler gönderilmeden önce p95 ${f(cq)} ms bekledi. ` +
+      `Bu bekleme, kullanıcının göreceği gibi TTFT ve E2E'ye dahildir; sunucunun kendi gecikmesini görmek için max_concurrency'yi artırın.`);
   const errs = (run.stages || []).reduce((a, s) => a + s.errors, 0);
   if (errs) {
     let top = null;
@@ -430,7 +430,7 @@ function configBlock(run) {
 
 const GLOSSARY = `
 <dl class="gloss">
-<dt>TTFT</dt><dd>İsteği gönderdikten ilk token gelene kadar geçen süre. Kuyruk bekleme + prefill (girdinin işlenmesi) + ağ. Kullanıcının "cevap başladı" hissi.</dd>
+<dt>TTFT</dt><dd>İsteği gönderdikten ilk token gelene kadar geçen süre. Kuyruk bekleme + prefill (girdinin işlenmesi) + ağ. İstek hızı modunda planlanan varış anından sayılır, istemci kuyruğu da dahildir. Kullanıcının "cevap başladı" hissi.</dd>
 <dt>TPOT</dt><dd>İlk token sonrası token başına ortalama süre: (E2E − TTFT) / (çıkış token − 1). Metnin akış hızı; 1000/TPOT = kullanıcının gördüğü tok/s.</dd>
 <dt>ITL</dt><dd>Ardışık iki stream parçası arası süre. p99 değeri akıştaki takılmaları gösterir.</dd>
 <dt>Prefill / Decode</dt><dd>Prefill girdinin tek seferde işlendiği, hesaplama ağırlıklı aşama; decode token'ların tek tek üretildiği, bellek bant genişliği ağırlıklı aşama. Sunucu değerleri vLLM /metrics histogramlarından alınır.</dd>

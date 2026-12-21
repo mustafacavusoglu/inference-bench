@@ -209,6 +209,8 @@ For endpoints behind an API gateway, with tenant routing, a non-Bearer auth head
 - Concurrency sweep (closed loop): for example `1,2,4,…,64`.
 - Request-rate sweep: Poisson or gamma arrivals (via `burstiness`), with an optional `max_concurrency` cap.
 - Warmup requests are sent first. Before every stage the client pre-opens one connection per concurrent request, so TCP/TLS setup does not pollute TTFT.
+- In concurrency mode, per level: the workers do not start at the same instant but spread over one request duration (the previous level's E2E p50, or a calibration estimate for the first level); the first request of each worker is the level warmup and is not in the statistics (`stages[].warmup_requests`). Measured requests per level: `max(requests_per_stage, 4 × level)`.
+- Every run uses a new random seed, written to `resolved.seed`. To send the same prompts again, put `"seed": <value>` in the config. The user message of each request starts with a few random words (a nonce), so vLLM's prefix cache cannot reuse prompts of an earlier run or level. The `shared_prefix_tokens` prefix is shared on purpose and comes before the nonce. ShareGPT and custom datasets are used without repeats (shuffled order), and reshuffled when all rows are used.
 - Per-request timeout is configurable.
 
 **Prompt source**
@@ -224,17 +226,18 @@ For endpoints behind an API gateway, with tenant routing, a non-Bearer auth head
 **Client side (per level)**
 
 - TTFT, TTFO (first non-reasoning token, for reasoning models), TPOT, ITL (pooled per-chunk gaps), E2E: mean / p50 / p90 / p95 / p99.
-- Output, input and total tok/s; steady-state output tok/s (only the window when load is at the full level, excluding ramp-up and tail); requests/s.
+- Output, input and total tok/s; steady-state output tok/s (the window from the first streamed token to the send of the last measured request, excluding ramp-up and tail); requests/s. Tokens of warmup requests that overlap the window count for throughput.
 - Goodput: the percentage of requests that meet both the TTFT and the TPOT SLO.
-- Client-side queue time in rate mode (a coordinated-omission warning).
+- Client-side queue time in rate mode (`client_queue`, the wait for a `max_concurrency` slot). To avoid coordinated omission, TTFT, TTFO and E2E in rate mode count from the scheduled arrival time, so they include this wait. SLO, goodput and the recommendation use what a user sees.
+- A stream that closes without `[DONE]` or a `finish_reason` is an error ("akış yarıda kesildi"). With `ignore_eos` on, a request whose `usage` reports fewer tokens than `max_tokens` is an error too ("ignore_eos uygulanmadı"). If the calibration request fails this way, `ignore_eos` is disabled with a warning.
 
 **Server side (vLLM `/metrics`)**
 
-Scraped every second, plus exact counter deltas at stage boundaries: queue / prefill / decode time, KV cache usage, running/waiting requests, prefix cache hit rate, preemptions.
+Scraped every second, plus exact counter deltas at stage boundaries: queue / prefill / decode time, KV cache usage, running/waiting requests, prefix cache hit rate, preemptions (`null` when the server does not export the metric). If in a level the delta of `vllm:e2e_request_latency_seconds_count` differs from the number of requests sent by more than 10% (at least 2 requests), the metrics probably come from several pods or include other traffic: a warning is added and the server breakdown of that level is left out.
 
 **GPU (DCGM exporter, via OpenShift monitoring)**
 
-Queried from thanos-querier with a ServiceAccount token: utilization, memory, power, tokens per joule, tokens/s per GPU.
+Queried from thanos-querier with a ServiceAccount token: utilization, memory, power, tokens per joule, tokens/s per GPU. DCGM samples reach Prometheus late, so the GPU numbers of all levels are queried 45 s after the last level ends. If `gpu_selector` is empty and there are more than 8 GPU series, the query covers every GPU of the cluster: a warning is added and tokens/s per GPU is not computed.
 
 **GPU (local, `nvidia-smi`)**
 
@@ -243,7 +246,7 @@ When Prometheus/DCGM is not available (single machine, docker/podman, WSL, lapto
 **Timing**
 
 - Monotonic clock.
-- TTFT = request sent → first non-empty content/reasoning chunk. Role-only and usage chunks are ignored.
+- TTFT = request sent (in rate mode: the scheduled arrival time) → first non-empty content/reasoning chunk. Role-only and usage chunks are ignored.
 - E2E ends at the last content chunk.
 - Token counts come from the server's `usage` field.
 

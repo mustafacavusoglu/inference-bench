@@ -29,7 +29,7 @@ func TestCustomHeaders(t *testing.T) {
 		"headers":{"X-Tenant":"team-a","Authorization":"Custom ${IBENCH_TEST_TOKEN}","Host":"llm.internal"}},
 		"dataset":{"input_tokens":50,"output_tokens":8},"load":{"levels":[2],"requests_per_stage":6,"warmup":1},
 		"prometheus":{"enabled":false},"local_gpu":false}`)
-	if missing.Load() != 0 || seen.Load() == 0 || r.Stages[0].OK != 6 {
+	if missing.Load() != 0 || seen.Load() == 0 || r.Stages[0].OK != 8 { // max(requests_per_stage, 4×level)
 		t.Fatalf("seen %d, missing %d, ok %d", seen.Load(), missing.Load(), r.Stages[0].OK)
 	}
 	b, _ := json.Marshal(r)
