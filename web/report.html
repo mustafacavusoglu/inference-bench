@@ -55,17 +55,17 @@ const g = (s, ...path) => { for (const p of path) s = (s || {})[p]; return s; };
 const num = v => typeof v === "number" ? v : null;
 const unit = run => run.config.load.mode === "concurrency" ? "eşzamanlı istek" : "istek/s";
 const lvl = (run, l) => run.config.load.mode === "concurrency" ? `c=${G(l)}` : `${G(l)} istek/s`;
-const stages = run => (run.stages || []).filter(s => s.ttft);
+// measured stages sorted by level (load.search runs them out of order); of a level measured twice the last one
+const stages = run => { const m = new Map(); (run.stages || []).forEach(s => { if (s.ttft) m.set(s.level, s); }); return [...m.values()].sort((a, b) => a.level - b.level); };
 const tok = s => s.steady_out_tok_per_s != null ? s.steady_out_tok_per_s : s.out_tok_per_s;   // steady when present
 const maxBy = (a, fn) => a.reduce((b, x) => fn(x) > fn(b) ? x : b, a[0]);
 
-function recommend(run) {                      // port of bench.recommend
-  const slo = run.config.slo;
+function recommend(run) {                      // port of bench.recommend: highest level whose every stage meets the SLO
+  const slo = run.config.slo, all = run.stages || [];
+  const ok = s => s.ttft && s.errors <= 0.01 * s.requests && s.ttft.p95 <= slo.ttft_ms && (!s.tpot || s.tpot.p95 <= slo.tpot_ms);
+  const fail = new Set(all.filter(s => !ok(s)).map(s => s.level));
   let best = null;
-  for (const s of run.stages || []) {
-    if (!s.ttft || s.errors > 0.01 * s.requests) continue;
-    if (s.ttft.p95 <= slo.ttft_ms && (!s.tpot || s.tpot.p95 <= slo.tpot_ms)) best = s;
-  }
+  for (const s of all) if (!fail.has(s.level) && (!best || s.level >= best.level)) best = s;
   return best;
 }
 
@@ -82,6 +82,13 @@ function insights(run) {
   } else {
     out.push(`<b>En düşük yük seviyesinde bile SLO karşılanmadı</b> (p95 TTFT ${f(st[0].ttft.p95)} ms, ` +
       `p95 TPOT ${f(g(st[0], "tpot", "p95"))} ms). Daha düşük yük, daha kısa girdi veya daha güçlü donanım gerekli.`);
+  }
+  const sr = run.search;
+  if (sr && sr.probes) {
+    const n = sr.probes.length, last = sr.probes[n - 1] || {};
+    out.push((sr.found_level != null ? `Otomatik arama: SLO içindeki en yüksek seviye <b>${lvl(run, sr.found_level)}</b>, ${n} denemede bulundu`
+      : `Otomatik arama: ${n} denemede SLO içinde bir seviye bulunamadı`) +
+      (last.confirm ? (sr.confirmed ? "; 2× istekle tekrar ölçüldü, SLO yine karşılandı." : "; doğrulama ölçümünde SLO karşılanmadı, bir adım aşağı inildi.") : "."));
   }
   const after = rec ? st.filter(s => s.level > rec.level) : st.slice(0, 1);
   if (after.length) {
@@ -443,7 +450,8 @@ function configBlock(run) {
     ["Veri seti", ds.type + (ds.type === "synthetic"
       ? ` · giriş ${ds.input_tokens}±${G(ds.input_std || 0)} / çıkış ${ds.output_tokens}±${G(ds.output_std || 0)} token` + (ds.shared_prefix_tokens ? ` · ortak önek ${ds.shared_prefix_tokens}` : "")
       : ` · max çıkış ${ds.output_tokens}`)],
-    ["Yük", `${ld.mode} · seviyeler ${(ld.levels || []).map(G).join(", ")} · seviye başına ${ld.requests_per_stage} istek` + (ld.mode === "rate" && ld.burstiness != null ? ` · burstiness ${G(ld.burstiness)}` : "")],
+    ["Yük", `${ld.mode} · ` + (ld.search ? `otomatik arama ${G(ld.search.min)}–${G(ld.search.max)}, en fazla ${ld.search.max_steps} adım` + (ld.search.confirm ? " + doğrulama" : "")
+      : `seviyeler ${(ld.levels || []).map(G).join(", ")}`) + ` · seviye başına ${ld.requests_per_stage} istek` + (ld.min_duration_s ? ` · en az ${G(ld.min_duration_s)} s` : "") + (ld.mode === "rate" && ld.burstiness != null ? ` · burstiness ${G(ld.burstiness)}` : "")],
     ["ignore_eos", c.ignore_eos], ["SLO", `p95 TTFT ≤ ${G(c.slo.ttft_ms)} ms, p95 TPOT ≤ ${G(c.slo.tpot_ms)} ms`],
     ["Kalibrasyon", cal.tokens_per_word != null ? `${cal.tokens_per_word} token/kelime` : "–"],
     ["Etiketler", labelPairs(run).join(", ") || null], ["ibench sürümü", rs.ibench_version],

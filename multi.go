@@ -76,6 +76,15 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 			return mc, true, fmt.Errorf("targets[%d]: endpoint gerekli", i)
 		}
 		m := mergeJSON(shared, tm)
+		if tl, _ := tm["load"].(map[string]any); tl != nil { // the target's levels or search replaces the shared one
+			ml := m["load"].(map[string]any)
+			if _, has := tl["search"]; has && tl["levels"] == nil {
+				delete(ml, "levels")
+			}
+			if _, has := tl["levels"]; has && tl["search"] == nil {
+				delete(ml, "search")
+			}
+		}
 		if _, has := tm["name"]; !has {
 			m["name"] = fmt.Sprintf("hedef-%d", i+1)
 		}
