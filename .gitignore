@@ -20,3 +20,4 @@ requirements.txt
 /sweep-*/
 serve.log
 .DS_Store
+.claude/
