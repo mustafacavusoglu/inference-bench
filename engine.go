@@ -17,6 +17,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,14 +27,16 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
 const (
-	saDir   = "/var/run/secrets/kubernetes.io/serviceaccount"
 	kubeAPI = "https://kubernetes.default.svc"
 	thanos  = "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
 )
+
+var saDir = "/var/run/secrets/kubernetes.io/serviceaccount" // var so tests can use a fake token
 
 var dnsName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 
@@ -84,6 +87,8 @@ type PromCfg struct {
 	Enabled     bool   `json:"enabled"`
 	URL         string `json:"url"`
 	GPUSelector string `json:"gpu_selector"`
+	// Token is the bearer token for a custom URL. Only "ibench run" sets it (IBENCH_PROM_TOKEN); never in JSON.
+	Token string `json:"-"`
 }
 
 type Config struct {
@@ -284,6 +289,7 @@ type Run struct {
 	Name        string       `json:"name"`
 	Status      string       `json:"status"`
 	Created     string       `json:"created"`
+	Owner       string       `json:"owner,omitempty"` // X-Forwarded-User from oauth-proxy; "" = anyone may stop/delete
 	Finished    *string      `json:"finished"`
 	Error       *string      `json:"error"`
 	Warnings    []string     `json:"warnings"`
@@ -368,9 +374,14 @@ func kubeGet(ctx context.Context, path string, out any) error {
 
 var trailingV1 = regexp.MustCompile(`/(v1/?)?$`)
 
+// byName says whether the endpoint is found by name + namespace in the cluster.
+func (ep Endpoint) byName() bool {
+	return ep.Type == "service" || ep.Type == "route" || (ep.Type == "pod" && ep.URL == "")
+}
+
 // resolve turns an endpoint config into (root URL without /v1, metrics URL or "").
 func resolve(ctx context.Context, ep Endpoint) (root, metrics string, err error) {
-	byName := ep.Type == "service" || ep.Type == "route" || (ep.Type == "pod" && ep.URL == "")
+	byName := ep.byName()
 	if byName && (!dnsName.MatchString(ep.Name) || !dnsName.MatchString(ep.Namespace)) {
 		return "", "", fmt.Errorf("geçersiz ad/namespace: %q / %q", ep.Name, ep.Namespace)
 	}
@@ -425,7 +436,7 @@ func resolve(ctx context.Context, ep Endpoint) (root, metrics string, err error)
 func newClient(ep Endpoint, maxConns int, timeout time.Duration) *http.Client {
 	tr := &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: denyMetadata}).DialContext,
 		MaxIdleConns:        0,
 		MaxIdleConnsPerHost: maxConns + 16,
 		IdleConnTimeout:     90 * time.Second,
@@ -435,6 +446,20 @@ func newClient(ep Endpoint, maxConns int, timeout time.Duration) *http.Client {
 		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
+var ec2Metadata6 = netip.MustParseAddr("fd00:ec2::254")
+
+// denyMetadata refuses link-local targets (cloud metadata 169.254.169.254, fe80::/10) and AWS's IPv6
+// metadata address. It runs at connect time, so a host name that resolves there is caught too.
+func denyMetadata(_, address string, _ syscall.RawConn) error {
+	host, _, _ := net.SplitHostPort(address)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip = ip.Unmap().WithZone(""); ip.IsLinkLocalUnicast() || ip == ec2Metadata6 {
+			return fmt.Errorf("%s: bağlantı-yerel/metadata adresine istek engellendi", host)
+		}
+	}
+	return nil
 }
 
 // reqAuth is what every request to the endpoint carries: the bearer key and the user's extra headers.
@@ -915,6 +940,7 @@ type Runner struct {
 	metrics          map[string][]float64
 	prom             *http.Client
 	promURL          string
+	promToken        string
 	smi              *smiSampler
 	t0               time.Time
 	cancel           context.CancelFunc
@@ -1204,7 +1230,7 @@ func (rn *Runner) promQuery(ctx context.Context, path string, params url.Values)
 	Values [][]any `json:"values"`
 }, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", rn.promURL+path+"?"+params.Encode(), nil)
-	withAuth(req, reqAuth{key: saToken()})
+	withAuth(req, reqAuth{key: rn.promToken})
 	resp, err := rn.prom.Do(req)
 	if err != nil {
 		return nil, err
@@ -1261,11 +1287,15 @@ func (rn *Runner) setupPrometheus(ctx context.Context) string {
 		return "GPU telemetrisi atlandı: küme içinde değil ve Prometheus URL'i verilmedi"
 	}
 	rn.promURL = strings.TrimRight(p.URL, "/")
-	if rn.promURL == "" {
-		rn.promURL = thanos
+	if rn.promURL == "" || rn.promURL == thanos {
+		// The ServiceAccount token goes only to the built-in in-cluster Thanos, never to a URL the user chose.
+		rn.promURL, rn.promToken = thanos, saToken()
 		rn.prom = caClient(saDir+"/service-ca.crt", 15*time.Second)
 	} else {
-		rn.prom = &http.Client{Timeout: 15 * time.Second}
+		rn.promToken = p.Token
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: denyMetadata}).DialContext
+		rn.prom = &http.Client{Transport: tr, Timeout: 15 * time.Second}
 	}
 	res, err := rn.promQuery(ctx, "/api/v1/query", url.Values{"query": {fmt.Sprintf("count(DCGM_FI_DEV_GPU_UTIL{%s})", p.GPUSelector)}})
 	if err == nil && len(res) == 0 {

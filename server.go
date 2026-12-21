@@ -7,14 +7,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -134,6 +139,10 @@ func (s *server) routes() http.Handler {
 			fail(w, 409, "Bu test çalışmıyor")
 			return
 		}
+		if !mayChange(r, cur.run) {
+			fail(w, 403, "Bu testi yalnız sahibi ("+cur.run.Owner+") durdurabilir")
+			return
+		}
 		cur.Stop()
 		reply(w, map[string]bool{"ok": true})
 	})
@@ -143,8 +152,13 @@ func (s *server) routes() http.Handler {
 			fail(w, 409, "Çalışan test silinemez, önce durdurun")
 			return
 		}
-		if _, err := s.load(id); err != nil {
+		run, err := s.load(id)
+		if err != nil {
 			fail(w, 404, err.Error())
+			return
+		}
+		if !mayChange(r, run) {
+			fail(w, 403, "Bu testi yalnız sahibi ("+run.Owner+") silebilir")
 			return
 		}
 		os.Remove(filepath.Join(s.runsDir(), id+".json"))
@@ -159,7 +173,7 @@ func (s *server) routes() http.Handler {
 	})
 	mux.HandleFunc("GET /api/datasets", s.datasets)
 	mux.HandleFunc("POST /api/datasets", s.upload)
-	return mux
+	return requireToken(mux, os.Getenv("IBENCH_TOKEN"))
 }
 
 func (s *server) resolve(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +187,10 @@ func (s *server) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateHeaders(req.Endpoint.Headers); err != nil {
 		fail(w, 400, err.Error())
+		return
+	}
+	if err := checkNamespace(req.Endpoint); err != nil {
+		fail(w, 403, err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -192,6 +210,10 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
+	if err := checkNamespace(cfg.Endpoint); err != nil {
+		fail(w, 403, err.Error())
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.current != nil && s.current.run.status() == "running" {
@@ -200,6 +222,7 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	id := newRunID()
 	s.current = NewRunner(id, cfg, s.dir, saveRun(filepath.Join(s.runsDir(), id+".json")))
+	s.current.run.Owner = user(r)
 	s.current.save(s.current.run)
 	go s.current.Run(context.Background())
 	reply(w, map[string]string{"id": id})
@@ -217,6 +240,7 @@ func (s *server) list(w http.ResponseWriter, _ *http.Request) {
 		Name        string   `json:"name"`
 		Status      string   `json:"status"`
 		Created     string   `json:"created"`
+		Owner       string   `json:"owner,omitempty"`
 		Model       string   `json:"model"`
 		StagesDone  int      `json:"stages_done"`
 		StagesTotal int      `json:"stages_total"`
@@ -233,7 +257,7 @@ func (s *server) list(w http.ResponseWriter, _ *http.Request) {
 		}
 		var r Run
 		json.Unmarshal(run.JSON(), &r) // consistent snapshot of a possibly-running run
-		it := item{ID: r.ID, Name: r.Name, Status: r.Status, Created: r.Created, Model: r.Config.Model,
+		it := item{ID: r.ID, Name: r.Name, Status: r.Status, Created: r.Created, Owner: r.Owner, Model: r.Config.Model,
 			StagesDone: len(r.Stages), StagesTotal: len(r.Config.Load.Levels)}
 		if r.Resolved != nil {
 			it.Model = r.Resolved.Model
@@ -331,4 +355,80 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, map[string]any{"name": name, "count": n})
+}
+
+// ---------------------------------------------------------------- access control
+
+func envList(k string) []string {
+	var out []string
+	for _, v := range strings.Split(os.Getenv(k), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// checkNamespace limits name-based endpoints (service/route/pod) to IBENCH_NAMESPACES. Empty = any namespace.
+func checkNamespace(ep Endpoint) error {
+	allowed := envList("IBENCH_NAMESPACES")
+	if len(allowed) == 0 || !ep.byName() || slices.Contains(allowed, ep.Namespace) {
+		return nil
+	}
+	return fmt.Errorf("namespace %q izinli değil (izinli: %s)", ep.Namespace, strings.Join(allowed, ", "))
+}
+
+// user is the login that oauth-proxy sends in X-Forwarded-User. It is read only with IBENCH_BEHIND_PROXY set:
+// without the proxy in front, any client can send that header.
+func user(r *http.Request) string {
+	if os.Getenv("IBENCH_BEHIND_PROXY") == "" {
+		return ""
+	}
+	return r.Header.Get("X-Forwarded-User")
+}
+
+// mayChange: a run without owner is anyone's; else only its owner or a user in IBENCH_ADMINS.
+func mayChange(r *http.Request, run *Run) bool {
+	u := user(r)
+	return run.Owner == "" || (u != "" && (u == run.Owner || slices.Contains(envList("IBENCH_ADMINS"), u)))
+}
+
+// requireToken guards everything except the page, static files and /healthz with IBENCH_TOKEN:
+// "Authorization: Bearer <token>", or the cookie that "/?token=<token>" sets for the browser.
+func requireToken(next http.Handler, token string) http.Handler {
+	if token == "" {
+		return next
+	}
+	hash := func(s string) []byte { h := sha256.Sum256([]byte(s)); return []byte(hex.EncodeToString(h[:])) }
+	want := hash(token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if t := r.URL.Query().Get("token"); p == "/" && t != "" {
+			if subtle.ConstantTimeCompare(hash(t), want) == 1 {
+				http.SetCookie(w, &http.Cookie{Name: "ibench_token", Value: string(want), Path: "/", MaxAge: 30 * 86400,
+					HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+			}
+			http.Redirect(w, r, "/", http.StatusSeeOther) // drop the token from the address bar
+			return
+		}
+		if p != "/" && p != "/healthz" && !strings.HasPrefix(p, "/static/") {
+			bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			c, _ := r.Cookie("ibench_token")
+			if subtle.ConstantTimeCompare(hash(bearer), want) != 1 && (c == nil || subtle.ConstantTimeCompare([]byte(c.Value), want) != 1) {
+				fail(w, 401, "Yetkisiz: IBENCH_TOKEN gerekli")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// exposedWithoutAuth: serve listens beyond loopback with neither IBENCH_TOKEN nor oauth-proxy in front.
+func exposedWithoutAuth(addr string) bool {
+	if os.Getenv("IBENCH_TOKEN") != "" || os.Getenv("IBENCH_BEHIND_PROXY") != "" {
+		return false
+	}
+	host, _, _ := net.SplitHostPort(addr)
+	ip := net.ParseIP(host)
+	return host != "localhost" && (ip == nil || !ip.IsLoopback())
 }

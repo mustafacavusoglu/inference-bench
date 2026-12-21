@@ -174,6 +174,11 @@ const store = {
 async function api(path, opts){
   const r = await fetch(path, opts);
   let body = null; try { body = await r.json(); } catch(e){}
+  if (r.status === 401 && !api.asked) { // IBENCH_TOKEN: "/?token=" sets the cookie, then the page reloads
+    api.asked = true;
+    const t = prompt('Erişim anahtarı (IBENCH_TOKEN):');
+    if (t) location.href = '/?token=' + encodeURIComponent(t);
+  }
   if (!r.ok) {
     const d = body && body.detail;
     throw new Error(typeof d === 'string' ? d : d ? JSON.stringify(d) : 'HTTP ' + r.status);
@@ -385,9 +390,9 @@ async function loadHistory(){
   let list;
   try { list = await api('/api/runs'); } catch(e){ return list; }
   [...sel].forEach(id => { if (!list.some(r => r.id === id)) sel.delete(id); });
-  $('hist').innerHTML = list.length ? `<thead><tr><th></th><th>Ad / model</th><th class="l">Tarih</th><th class="l">Durum</th><th>Tepe tok/s</th><th>En iyi TTFT p50</th><th></th></tr></thead><tbody>` +
+  $('hist').innerHTML = list.length ? `<thead><tr><th></th><th>Ad / model</th><th class="l">Tarih / sahip</th><th class="l">Durum</th><th>Tepe tok/s</th><th>En iyi TTFT p50</th><th></th></tr></thead><tbody>` +
     list.map(r => `<tr data-id="${esc(r.id)}"><td><input type="checkbox" class="sel" ${sel.has(r.id) ? 'checked' : ''}></td>
-      <td class="l"><b>${esc(r.name || r.id)}</b><br><span class="muted">${esc(r.model || '')}</span></td><td class="l">${esc(dt(r.created))}</td>
+      <td class="l"><b>${esc(r.name || r.id)}</b><br><span class="muted">${esc(r.model || '')}</span></td><td class="l">${esc(dt(r.created))}${r.owner ? `<br><span class="muted">${esc(r.owner)}</span>` : ''}</td>
       <td class="l">${badge(r.status)} <span class="muted">${esc(r.stages_done ?? 0)}/${esc(r.stages_total ?? '?')}</span></td>
       <td>${fmt(r.peak_out_tok_per_s, 1)}</td><td>${fmt(r.best_ttft_p50_ms)} ms</td>
       <td><a href="/api/runs/${encodeURIComponent(r.id)}/report" target="_blank" rel="noopener">Rapor</a>
