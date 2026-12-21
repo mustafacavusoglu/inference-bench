@@ -183,7 +183,28 @@ One config file can measure several targets (models / endpoints). The shared set
 - `-o` is a directory (default `multi-<id>/`). It gets `<target-name>.json` per target (a normal run file; the `group` field holds the group id, the mode and the target names), `summary.json` (per target: status, SLO capacity, tok/s at that level, peak tok/s, error count) and `comparison.html` (the comparison report). `-html` is not used in this mode.
 - The report of a parallel group says "aynı anda koşuldu" (ran at the same time) in the subtitle and shows the total output tok/s of all targets at each load level (when the levels match).
 - Exit code: `0` only if all targets are `done`, `1` if a target failed or was stopped, `2` for an invalid config, `3` if a target is under the `-fail-under` limit (all targets `done`). Ctrl+C stops all targets; targets that did not start are saved as `stopped`.
-- `ibench serve`: `POST /api/runs` accepts the same config. Each target becomes its own stored run (id `<group>-1`, `<group>-2`, ...); waiting targets show as "sırada" (queued) in the history. No new test can start until the group is done; stopping any run of the group stops the whole group. `IBENCH_NAMESPACES` is checked for every target. The history shows the group name and a "Grubu karşılaştır" (compare group) link. The UI form makes single-target runs; start a group through the API.
+- `ibench serve`: `POST /api/runs` accepts the same config. Each target becomes its own stored run (id `<group>-1`, `<group>-2`, ...); waiting targets show as "sırada" (queued) in the history. No new test can start until the group is done; stopping any run of the group stops the whole group. `IBENCH_NAMESPACES` is checked for every target. The history shows the group name and a "Grubu karşılaştır" (compare group) link. The UI form can start a group too (next section).
+
+## Web UI: groups, history, custom report, import
+
+The UI text is Turkish; button names are given in quotes.
+
+- **Start a group.** "Hedef ekle" (add target) adds target rows to the form (name, type, URL or resource name/namespace/port, API key, headers, model; at most 8 targets). The endpoint at the top of the form is target 1 (a "Hedef 1 adı" field appears). Dataset, load, SLO and labels are shared; "Test adı" becomes the group name. With "Aynı anda" (at the same time) checked, the targets run together. The form posts the `targets`/`parallel` config to `POST /api/runs`; the API key is never put at the shared top level, it stays in each target's own `endpoint`. The "Aktif test" (active run) panel follows the group: a button per target with its status, and when the running target ends the panel moves on to the next one by itself (clicking a target or a history run stops following). "Grubu durdur" stops the whole group.
+- **History row actions.** "Aynı ayarla tekrar çalıştır" (run again with the same settings) posts the stored config again. The API key and header values are not stored, so a small dialog asks for them (the header names are prefilled; type the value or delete the line). "Forma kopyala" (copy to form) fills the form from the run's config (key and header values stay empty). "Rapor indir" (HTML) and "JSON indir" (the run file) are file downloads.
+- **Search and paging.** The search box looks in name, model, label (`key=value`), owner, id and group name. The list has 50 rows per page. The server keeps the list items in memory keyed by file name + mtime + size, so the 10 s refresh does not re-read all run files. A running run is read from memory.
+- **Custom report.** Select 1-8 runs in the history and press "Özel rapor…": set a title, a label per run and the metrics from the catalog (no metric = the default report). The report opens in a new tab. It uses the same validation as `ibench report -f report.json`.
+- **Run import.** "Run içe aktar" (import run) uploads a run JSON written by the CLI or a Job (at most 50 MB). The file is decoded through the typed `Run`: it needs `config` and `stages`, no text in a numeric field, and `status` one of `done`/`failed`/`stopped`/`running`/`queued`. It gets a new id, the uploader becomes the owner, `api_key` and header values are removed, the group link is dropped. A `running`/`queued` file is stored as `stopped` (with a warning).
+
+New API routes (all behind `IBENCH_TOKEN` and the same-site guard):
+
+| Route | What it does |
+|---|---|
+| `GET /api/runs?q=&group=&limit=&offset=` | The list. Always a JSON array; `X-Total-Count` is the number of matches before paging. Without `limit`, all matches are returned. |
+| `GET /api/metrics` | The metric catalog of the custom report (same names as `ibench report -metrics`: `key`, `label`, `unit`, `digits`). |
+| `POST /api/report` | The `report.json` shape with run ids instead of file names: `{"title": "...", "runs": ["id", {"id": "...", "name": "label"}], "metrics": ["ttft.p95"]}`. The answer is the report HTML. Unknown or repeated metric, 0 or more than 8 runs: 400. Unknown run: 404. |
+| `POST /api/runs/import` | Upload a run JSON (multipart `file` or the raw body). The answer is `{"id": "..."}`. Invalid file: 400. |
+| `GET /api/runs/{id}/download` | The run JSON as a file (`Content-Disposition: attachment`). |
+| `GET /api/runs/{id}/report?download=1` | The report as an HTML file. |
 
 ## Server parameter sweep
 
@@ -642,6 +663,7 @@ All are demo data from `ibench mock`.
 - `main.go`: CLI
 - `engine.go`: load generation and measurement
 - `server.go`: HTTP API
+- `server_ui.go`: the UI's history list (search, paging, cache), download, import and custom report routes
 - `report.go`: HTML report
 - `capacity.go`: capacity plan (replicas, GPUs, cost); `compare.go`: `ibench compare`, `-fail-under`, CSV export
 - `mock.go`: fake vLLM server

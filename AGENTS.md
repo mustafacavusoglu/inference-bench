@@ -403,6 +403,25 @@ Stop the mock server after the test.
 | `./bin/ibench run -f multi.json -o outdir` | A config with `targets`. See [Procedure: measure several targets](#procedure-measure-several-targets). In `ibench serve`, `POST /api/runs` accepts the same config: each target becomes one stored run with the id `<group>-N`. A group is active until all targets are complete. A stop request for one run of the group stops the full group. |
 | `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. |
 
+## Web interface and API of `ibench serve`
+
+The UI is one file, `web/index.html`. Its code uses `esc()` for every run-derived string. Routes (all except `/`, `/healthz` and `/static/` need `IBENCH_TOKEN`; every `POST`/`DELETE` must come from the page itself, see `sameOrigin`):
+
+| Route | Meaning |
+|---|---|
+| `POST /api/resolve` | Test an endpoint, list its models |
+| `POST /api/runs` | Start one run, or a group (config with `targets`/`parallel`). Reply `{id, group?}`. `409` while a run or group is active. |
+| `GET /api/runs?q=&group=&limit=&offset=` | List. Always a JSON array, newest first; `X-Total-Count` = matches before paging. `q` matches id, name, model, owner, group name and `key=value` labels. Items of finished runs are cached by file name + mtime + size (`listCache` in `server_ui.go`). |
+| `GET /api/runs/{id}`, `POST /api/runs/{id}/stop`, `DELETE /api/runs/{id}` | One run; stop (stops the whole group); delete |
+| `GET /api/runs/{id}/report[?download=1]`, `GET /api/compare?ids=a,b` | Report HTML; comparison report (max 8) |
+| `GET /api/runs/{id}/download` | Run JSON as an attachment |
+| `POST /api/runs/import` | Upload a run JSON (multipart `file` or raw body, max 50 MB). Decoded through the typed `Run` (`parseRunBytes`), new id, owner = uploader, secrets scrubbed, group dropped. `400` for an invalid file. |
+| `GET /api/metrics` | Metric catalog (`reportMetrics`) |
+| `POST /api/report` | Custom report: `{"title", "runs": ["id" or {"id","name"}], "metrics": [...]}`. Same validation as `report.json` (`buildReportView`): `400` for an unknown or repeated metric or for 0 or more than 8 runs, `404` for an unknown run. |
+| `GET/POST /api/datasets` | List / upload `.jsonl` datasets |
+
+The form builds a group like this: no top-level `endpoint` (a shared `api_key` would reach every target); every target has its own `endpoint` (with its `api_key`) and `model`; dataset, load, SLO, labels and `name` (the group name) stay at the top level. The API key and header values are never stored. A stored run has `headers` values `***`, so "run again" asks the user for them.
+
 ## If you change the code
 
 - Use only the Go standard library. Do not add a dependency.

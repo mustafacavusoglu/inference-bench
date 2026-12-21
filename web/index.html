@@ -53,12 +53,25 @@ td.bad{color:var(--bad);font-weight:600}
 a{color:var(--accent)}
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--border)}
 .badge.running{color:var(--accent);border-color:var(--accent)}.badge.done{color:var(--ok);border-color:var(--ok)}
+.badge.queued{color:var(--muted)}
 .badge.failed{color:var(--bad);border-color:var(--bad)}.badge.stopped{color:var(--warn);border-color:var(--warn)}
 .bar{height:8px;background:var(--grid);border-radius:4px;overflow:hidden;margin:6px 0}
 .bar>div{height:100%;background:var(--accent);width:0;transition:width .4s}
 .top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap}
 .muted{color:var(--muted)}
 #chart{height:360px;margin-top:10px}
+button.lnk{border:none;background:none;padding:0 2px;color:var(--accent);font-size:12.5px;text-decoration:underline}
+.acts{white-space:normal;max-width:330px;line-height:1.7;font-size:12.5px}
+.tgt{border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:10px}
+.tgt .top{margin-bottom:6px}
+.grp{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0;font-size:13px}
+.grp button{padding:2px 8px;font-size:12.5px}
+.grp button.cur{border-color:var(--accent);outline:1px solid var(--accent)}
+dialog{background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:16px;width:min(560px,94vw)}
+dialog::backdrop{background:rgba(0,0,0,.4)}
+.mlist{max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px 8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px 10px}
+.mlist label{color:var(--fg);font-size:12.5px;display:flex;gap:6px;align-items:center}
+.pager{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px}
 </style>
 </head>
 <body>
@@ -90,9 +103,17 @@ a{color:var(--accent)}
     <div class="f full"><label for="ep_headers">Ek HTTP header'ları (opsiyonel, her satıra bir tane: <code>Ad: değer</code>; kaydedilmez)</label><textarea id="ep_headers" rows="2" spellcheck="false" placeholder="X-Tenant-Id: ekip-a"></textarea></div>
     <div class="f full"><label for="model">Model <span data-ep="litellm">(zorunlu)</span></label>
       <input type="text" id="model" list="models" placeholder="boşsa otomatik algılanır"><datalist id="models"></datalist></div>
+    <div class="f full" data-grp><label for="ep_tname">Hedef 1 adı (opsiyonel, boşsa hedef-1)</label><input type="text" id="ep_tname"></div>
   </div>
   <div class="btns" style="margin-bottom:10px"><button type="button" id="resolve">Bağlantıyı test et</button></div>
   <div id="resolveOut" class="msg ok" hidden></div>
+
+  <div id="tgtRows"></div>
+  <div class="btns" style="margin-bottom:10px;align-items:center">
+    <button type="button" id="addTgt">Hedef ekle</button>
+    <span class="f chk" data-grp style="flex:0 0 auto"><input type="checkbox" id="parallel"><label for="parallel">Aynı anda</label></span>
+  </div>
+  <div class="hint" data-grp style="margin-bottom:10px">Birden çok hedef: yukarıdaki endpoint 1. hedef olur; veri seti, yük, SLO ve etiketler hepsi için ortaktır. Sırayla ölçülür; "Aynı anda" işaretliyse hepsi birlikte koşar (istemci CPU/ağı paylaşılır, sonuçlar birbirini etkiler). En fazla 8 hedef.</div>
 
   <h2 style="margin-top:14px">Veri seti</h2>
   <div class="row">
@@ -159,11 +180,45 @@ a{color:var(--accent)}
     <div id="activeBody" class="muted">Çalışan test yok. Geçmişten bir test seçebilir veya yeni test başlatabilirsiniz.</div>
   </section>
   <section class="card">
-    <div class="top"><h2>Geçmiş</h2><button type="button" id="cmp" disabled>Karşılaştır</button></div>
+    <div class="top"><h2>Geçmiş</h2>
+      <div class="btns"><button type="button" id="cmp" disabled>Karşılaştır</button>
+        <button type="button" id="rbOpen" disabled>Özel rapor…</button>
+        <button type="button" id="impBtn">Run içe aktar</button>
+        <input type="file" id="impFile" accept=".json,application/json" hidden></div></div>
+    <div class="row"><div class="f full"><label for="hq">Ara (ad, model, etiket, sahip)</label><input type="text" id="hq" placeholder="qwen, gpu=H100, ahmet…"></div></div>
+    <div id="histMsg" class="msg" hidden></div>
     <div class="tbl"><table id="hist"></table></div>
+    <div class="pager"><span class="hint" id="pgInfo"></span>
+      <div class="btns"><button type="button" id="pgPrev">Önceki</button><button type="button" id="pgNext">Sonraki</button></div></div>
   </section>
 </div>
 </main>
+
+<dialog id="rr">
+  <form method="dialog" id="rrForm">
+    <h2>Aynı ayarla tekrar çalıştır</h2>
+    <div class="hint" id="rrInfo" style="margin-bottom:10px"></div>
+    <div class="row">
+      <div class="f full"><label for="rr_key">API anahtarı / bearer token (opsiyonel; kaydedilmez)</label><input type="password" id="rr_key" autocomplete="new-password"></div>
+      <div class="f full" id="rrHdrBox"><label for="rr_headers">Header değerleri (kaydedilmez; her satır <code>Ad: değer</code>, istemiyorsanız satırı silin)</label><textarea id="rr_headers" rows="3" spellcheck="false"></textarea></div>
+    </div>
+    <div id="rrMsg" class="msg err" hidden></div>
+    <div class="btns"><button type="submit" class="primary" value="go" id="rrGo">Çalıştır</button><button type="button" id="rrCancel">İptal</button></div>
+  </form>
+</dialog>
+
+<dialog id="rb">
+  <form method="dialog" id="rbForm">
+    <h2>Özel rapor</h2>
+    <div class="row"><div class="f full"><label for="rb_title">Rapor başlığı (opsiyonel)</label><input type="text" id="rb_title"></div></div>
+    <div class="lbl" style="margin-bottom:4px">Testler ve rapordaki etiketleri (en fazla 8)</div>
+    <div id="rbRuns" style="display:grid;gap:6px;margin-bottom:10px"></div>
+    <div class="row"><div class="f full"><label for="rb_filter">Metrikler (hiçbiri seçilmezse varsayılan rapor)</label><input type="text" id="rb_filter" placeholder="filtrele: ttft, gpu, server…"></div></div>
+    <div id="rbMetrics" class="mlist"></div>
+    <div id="rbMsg" class="msg err" hidden></div>
+    <div class="btns" style="margin-top:10px"><button type="submit" class="primary" id="rbGo">Raporu aç</button><button type="button" id="rbCancel">İptal</button></div>
+  </form>
+</dialog>
 <script src="/static/plotly.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
@@ -172,8 +227,9 @@ const store = {
   get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } },
   set(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
 };
-async function api(path, opts){
+async function api(path, opts, meta){
   const r = await fetch(path, opts);
+  if (meta) meta.total = r.headers.get('X-Total-Count');
   let body = null; try { body = await r.json(); } catch(e){}
   if (r.status === 401 && !api.asked) { // IBENCH_TOKEN: "/?token=" sets the cookie, then the page reloads
     api.asked = true;
@@ -214,10 +270,10 @@ const HINTS = {
 };
 const radio = () => $('mode_r').checked ? 'rate' : 'concurrency';
 function vis(){
-  const ep = $('ep_type').value, mode = radio(), ds = $('ds_type').value;
-  document.querySelectorAll('[data-ep],[data-mode],[data-ds]').forEach(el => {
+  const ep = $('ep_type').value, mode = radio(), ds = $('ds_type').value, grp = !!document.querySelector('#tgtRows .tgt');
+  document.querySelectorAll('[data-ep],[data-mode],[data-ds],[data-grp]').forEach(el => {
     const d = el.dataset;
-    el.hidden = (d.ep && !d.ep.split(',').includes(ep)) || (d.mode && d.mode !== mode) || (d.ds && d.ds !== ds);
+    el.hidden = (d.ep && !d.ep.split(',').includes(ep)) || (d.mode && d.mode !== mode) || (d.ds && d.ds !== ds) || ('grp' in d && !grp);
   });
   $('ep_hint').textContent = HINTS[ep];
   $('lv_lbl').textContent = mode === 'rate' ? 'Seviyeler: istek/s (virgülle, ondalık olabilir)' : 'Seviyeler: eşzamanlı istek (virgülle)';
@@ -226,13 +282,15 @@ function vis(){
 ['ep_type','ds_type','mode_c','mode_r'].forEach(id => $(id).addEventListener('change', vis));
 $('preset').onchange = e => { if (e.target.value) { [$('in_tok').value, $('out_tok').value] = e.target.value.split(','); } };
 
-function headers(){
+function parseHeaders(text){
   const h = {};
-  for (const line of $('ep_headers').value.split('\n')) {
+  for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     const i = line.indexOf(':');
     if (i < 1) throw new Error('Header satırı "Ad: değer" biçiminde olmalı: ' + line.trim());
-    h[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+    if (!v || v === '***') throw new Error(`"${k}" header'ı için değer yazın (kaydedilen değerler gizlidir) ya da satırı silin.`);
+    h[k] = v;
   }
   return h;
 }
@@ -247,23 +305,45 @@ function labels(){
   return l;
 }
 const labelStr = l => Object.entries(l || {}).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => k + '=' + v).join(', ');
-function endpoint(){
+// endpoint from fields: g(key) returns the input element of the main form or of a target row
+const MAIN = {type:'ep_type', url:'ep_url', name:'ep_name', ns:'ep_ns', port:'ep_port', scheme:'ep_scheme', key:'ep_key', verify:'ep_verify', metrics:'ep_metrics', headers:'ep_headers'};
+const mainEl = k => $(MAIN[k]);
+const rowEl = row => k => row.querySelector(`[data-k="${k}"]`) || {value: '', checked: true};
+function readEndpoint(g){
+  const port = parseFloat(g('port').value);
   return {
-    type: $('ep_type').value, url: $('ep_url').value.trim(), name: $('ep_name').value.trim(), namespace: $('ep_ns').value.trim(),
-    port: num('ep_port', 8080), scheme: $('ep_scheme').value, api_key: $('ep_key').value,
-    verify_tls: $('ep_verify').checked, metrics_url: $('ep_metrics').value.trim(), headers: headers()
+    type: g('type').value, url: g('url').value.trim(), name: g('name').value.trim(), namespace: g('ns').value.trim(),
+    port: isFinite(port) ? port : 8080, scheme: g('scheme').value, api_key: g('key').value,
+    verify_tls: g('verify').checked, metrics_url: g('metrics').value.trim(), headers: parseHeaders(g('headers').value)
   };
 }
+const endpoint = () => readEndpoint(mainEl);
+function target(g, tname, model, who){
+  const ep = readEndpoint(g);
+  if (ep.type === 'litellm' && !model) throw new Error(who + ': LiteLLM için model adı zorunlu ("Bağlantıyı test et" ile listeyi alabilirsiniz).');
+  const t = {endpoint: ep, model};
+  if (tname) t.name = tname;
+  return t;
+}
+const tgtRows = () => [...document.querySelectorAll('#tgtRows .tgt')];
+// one run, or (with extra target rows) a group: the form endpoint is target 1 and no endpoint is shared at the top
+// (a shared api_key would reach every target); POST /api/runs takes both shapes
 function config(){
+  const sh = shared(), name = $('name').value.trim(), model = $('model').value.trim(), rows = tgtRows();
+  if (!rows.length) return {name, ...sh, ...target(mainEl, '', model, 'Hedef')};
+  const targets = [target(mainEl, $('ep_tname').value.trim(), model, 'Hedef 1'),
+    ...rows.map((r, i) => target(rowEl(r), rowEl(r)('tname').value.trim(), rowEl(r)('model').value.trim(), 'Hedef ' + (i + 2)))];
+  return {name, ...sh, parallel: $('parallel').checked, targets};
+}
+// shared settings: everything but endpoint, model and name
+function shared(){
   const rate = radio() === 'rate';
   const levels = $('levels').value.split(/[,\s]+/).filter(Boolean).map(Number);
   if (!levels.length || levels.some(x => !isFinite(x) || x <= 0)) throw new Error('Seviyeler geçerli pozitif sayılar olmalı (örn. 1,2,4,8).');
   const ds = $('ds_type').value;
   if (ds === 'custom' && !$('ds_custom').value) throw new Error('Özel veri seti seçin veya yükleyin.');
-  const ep = endpoint(), model = $('model').value.trim();
-  if (ep.type === 'litellm' && !model) throw new Error('LiteLLM için model adı zorunlu ("Bağlantıyı test et" ile listeyi alabilirsiniz).');
   return {
-    name: $('name').value.trim(), labels: labels(), endpoint: ep, model,
+    labels: labels(),
     dataset: {type: ds, custom_name: ds === 'custom' ? $('ds_custom').value : '',
       input_tokens: num('in_tok', 512), input_std: num('in_std', 0), output_tokens: num('out_tok', 256), output_std: num('out_std', 0),
       shared_prefix_tokens: num('prefix', 0)},
@@ -276,6 +356,46 @@ function config(){
     local_gpu: $('local_gpu').checked
   };
 }
+/* ---- extra targets ---- */
+const EPTYPES = '<option value="litellm">LiteLLM</option><option value="service">Kubernetes Service</option><option value="route">OpenShift Route</option><option value="pod">Pod</option><option value="url">Doğrudan URL</option>';
+function addTarget(){
+  if (tgtRows().length >= 7) return null;
+  const row = document.createElement('div');
+  row.className = 'tgt';
+  row.innerHTML = `<div class="top"><b class="tn"></b><button type="button" class="icon rm" aria-label="Hedefi kaldır" title="Hedefi kaldır">✕</button></div>
+    <div class="row">
+      <label class="f"><span>Hedef adı (opsiyonel)</span><input type="text" data-k="tname"></label>
+      <label class="f"><span>Endpoint türü</span><select data-k="type">${EPTYPES}</select></label>
+      <label class="f full" data-rep="litellm,url,pod"><span>URL</span><input type="text" data-k="url"></label>
+      <label class="f" data-rep="service,route,pod"><span>Kaynak adı</span><input type="text" data-k="name"></label>
+      <label class="f" data-rep="service,route,pod"><span>Namespace</span><input type="text" data-k="ns"></label>
+      <label class="f" data-rep="service,pod"><span>Port</span><input type="number" data-k="port" value="8080" min="1" max="65535"></label>
+      <label class="f" data-rep="service,pod"><span>Şema</span><select data-k="scheme"><option>http</option><option>https</option></select></label>
+      <label class="f full"><span>API anahtarı (opsiyonel)</span><input type="password" data-k="key" autocomplete="new-password"></label>
+      <label class="f full"><span>Ek HTTP header'ları (<code>Ad: değer</code>)</span><textarea data-k="headers" rows="2" spellcheck="false"></textarea></label>
+      <label class="f full"><span>Model</span><input type="text" data-k="model" list="models" placeholder="boşsa otomatik algılanır"></label>
+      <label class="f chk"><input type="checkbox" data-k="verify" checked><span>TLS doğrula</span></label>
+    </div>`;
+  $('tgtRows').appendChild(row);
+  const g = rowEl(row);
+  g('type').value = 'url';
+  g('type').onchange = () => rowVis(row);
+  row.querySelector('.rm').onclick = () => { row.remove(); syncTargets(); };
+  syncTargets();
+  return row;
+}
+function rowVis(row){
+  const t = rowEl(row)('type').value;
+  row.querySelectorAll('[data-rep]').forEach(el => el.hidden = !el.dataset.rep.split(',').includes(t));
+}
+function syncTargets(){
+  const rows = tgtRows();
+  rows.forEach((r, i) => { r.querySelector('.tn').textContent = 'Hedef ' + (i + 2); rowVis(r); });
+  $('addTgt').disabled = rows.length >= 7;
+  vis();
+}
+$('addTgt').onclick = () => { const r = addTarget(); if (r) rowEl(r)('tname').focus(); };
+
 const SKIP = new Set(['ep_key','ds_file','preset']);
 const fields = () => [...$('form').querySelectorAll('input[id],select[id],textarea#labels')].filter(e => !SKIP.has(e.id));
 function saveForm(){
@@ -331,18 +451,28 @@ $('ds_file').onchange = async e => {
 };
 
 /* ---- active run ---- */
-let curId = null, timer = null, lastRun = null, prevStatus = null;
+let curId = null, timer = null, lastRun = null, prevLive = false, members = [], follow = false;
+const LIVE = ['running', 'queued'];
+// follow: the panel moves on by itself to the target of the group that runs now (set when a test starts,
+// cleared when the user picks a run or a target)
 async function loadRun(id){
   clearTimeout(timer);
-  if (id !== curId) { curId = id; prevStatus = null; lastRun = null; }
+  if (id !== curId) { curId = id; lastRun = null; members = []; }
   let r;
   try { r = await api('/api/runs/' + encodeURIComponent(id)); }
   catch(e){ if (id === curId) $('activeBody').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; return; }
   if (id !== curId) return;
+  if (r.group) {
+    try { members = (await api('/api/runs?group=' + encodeURIComponent(r.group.id))).reverse(); } catch(e){}
+    if (id !== curId) return;
+  } else members = [];
+  const next = follow && r.status !== 'running' && members.find(m => m.status === 'running');
+  if (next && next.id !== id) return loadRun(next.id);
   renderRun(r);
-  if (r.status === 'running') timer = setTimeout(() => loadRun(id), 2000);
-  else if (prevStatus === 'running') loadHistory();
-  prevStatus = r.status;
+  const live = LIVE.includes(r.status) || members.some(m => LIVE.includes(m.status));
+  if (live) timer = setTimeout(() => loadRun(id), 2000);
+  else if (prevLive) loadHistory();
+  prevLive = live;
   markCur();
 }
 const SLOW = (v, lim) => v != null && lim != null && v > lim;
@@ -363,8 +493,10 @@ function renderRun(r){
   $('activeBody').innerHTML = `
     <div class="top"><div><b>${esc(r.name || r.id)}</b> ${badge(r.status)}<br>
       <span class="muted">${esc((r.resolved && r.resolved.model) || cfg.model || '')} · ${esc(dt(r.created))}</span>${cfg.labels && Object.keys(cfg.labels).length ? `<br><span class="muted">${esc(labelStr(cfg.labels))}</span>` : ''}</div>
-      <div class="btns">${running ? '<button type="button" class="danger" id="stop">Durdur</button>'
+      <div class="btns">${LIVE.includes(r.status) ? `<button type="button" class="danger" id="stop">${r.group ? 'Grubu durdur' : 'Durdur'}</button>`
         : `<a href="/api/runs/${encodeURIComponent(r.id)}/report" target="_blank" rel="noopener">Raporu aç</a>`}</div></div>
+    ${groupStrip(r)}
+    ${r.status === 'queued' ? '<div class="hint">Sırada: önceki hedef bitince başlar.</div>' : ''}
     ${running || p.total ? `<div class="bar"><div style="width:${pct}%"></div></div>
     <div class="hint">${running ? `Aşama ${esc(p.stage ?? '–')}/${esc(p.total ?? '–')} · seviye ${esc(p.level ?? '–')} · ${esc(p.done ?? 0)}/${esc(p.of ?? '–')} istek · ${esc(p.phase || '')}` : `${st.length}/${esc(p.total ?? st.length)} aşama`}</div>` : ''}
     ${(r.warnings || []).map(w => `<div class="msg warn">${esc(w)}</div>`).join('')}
@@ -376,6 +508,17 @@ function renderRun(r){
   if (sb) sb.onclick = async () => { sb.disabled = true; try { await api(`/api/runs/${encodeURIComponent(r.id)}/stop`, {method:'POST'}); } catch(e){ alert(e.message); } loadRun(r.id); };
   drawChart();
 }
+// targets of the group of run r with their status; a click shows that target (and stops following)
+function groupStrip(r){
+  const g = r.group; if (!g) return '';
+  const ms = members.length ? members : [{id: r.id, name: r.name, status: r.status}];
+  return `<div class="grp"><span class="muted">Grup: <b>${esc(g.name || g.id)}</b> · ${g.parallel ? 'aynı anda' : 'sırayla'} · ${esc(ms.length)} hedef</span>` +
+    ms.map(m => `<button type="button" data-go="${esc(m.id)}" class="${m.id === r.id ? 'cur' : ''}">${esc(m.name || m.id)} ${badge(m.status)}</button>`).join('') + '</div>';
+}
+$('activeBody').addEventListener('click', e => {
+  const b = e.target.closest('button[data-go]');
+  if (b) { follow = false; loadRun(b.dataset.go); }
+});
 function drawChart(){
   const el = $('chart'), st = lastRun && lastRun.stages;
   if (!el || !st || !st.length || !window.Plotly) return;
@@ -394,22 +537,36 @@ function drawChart(){
   }, {displayModeBar: false, responsive: true});
 }
 
+
 /* ---- history ---- */
-const sel = new Set();
+const sel = new Set(), known = {}, H = {q: '', page: 0, per: 50, total: 0};
+let histSeq = 0;
+const showHist = (text, cls) => show($('histMsg'), text, cls);
 function markCur(){ document.querySelectorAll('#hist tr[data-id]').forEach(tr => tr.classList.toggle('cur', tr.dataset.id === curId)); }
-function syncCmp(){ $('cmp').disabled = sel.size < 2; }
+function syncCmp(){ $('cmp').disabled = sel.size < 2; $('rbOpen').disabled = sel.size < 1; }
 async function loadHistory(){
+  const seq = ++histSeq, meta = {};
   let list;
-  try { list = await api('/api/runs'); } catch(e){ return list; }
-  [...sel].forEach(id => { if (!list.some(r => r.id === id)) sel.delete(id); });
-  $('hist').innerHTML = list.length ? `<thead><tr><th></th><th>Ad / model</th><th class="l">Tarih / sahip</th><th class="l">Durum</th><th>Tepe tok/s</th><th>En iyi TTFT p50</th><th></th></tr></thead><tbody>` +
-    list.map(r => `<tr data-id="${esc(r.id)}"><td><input type="checkbox" class="sel" ${sel.has(r.id) ? 'checked' : ''}></td>
-      <td class="l"><b>${esc(r.name || r.id)}</b><br><span class="muted">${esc(r.model || '')}</span>${r.labels ? `<br><span class="muted">${esc(labelStr(r.labels))}</span>` : ''}${groupCell(r, list)}</td><td class="l">${esc(dt(r.created))}${r.owner ? `<br><span class="muted">${esc(r.owner)}</span>` : ''}</td>
+  try { list = await api('/api/runs?limit=' + H.per + '&offset=' + H.page * H.per + (H.q ? '&q=' + encodeURIComponent(H.q) : ''), undefined, meta); } catch(e){ return list; }
+  if (seq !== histSeq) return list; // a newer request is on its way
+  H.total = parseInt(meta.total, 10) || 0;
+  if (!list.length && H.page > 0 && H.total > 0) { H.page = Math.ceil(H.total / H.per) - 1; return loadHistory(); }
+  list.forEach(r => known[r.id] = r.name || r.id);
+  $('hist').innerHTML = list.length ? `<thead><tr><th></th><th class="l">Ad / model</th><th class="l">Tarih / sahip</th><th class="l">Durum</th><th>Tepe tok/s</th><th>En iyi TTFT p50</th></tr></thead><tbody>` +
+    list.map(r => { const id = encodeURIComponent(r.id); return `<tr data-id="${esc(r.id)}" data-st="${esc(r.status)}"><td><input type="checkbox" class="sel" aria-label="Seç" ${sel.has(r.id) ? 'checked' : ''}></td>
+      <td class="l"><b>${esc(r.name || r.id)}</b><br><span class="muted">${esc(r.model || '')}</span>${r.labels ? `<br><span class="muted">${esc(labelStr(r.labels))}</span>` : ''}${groupCell(r, list)}
+        <div class="acts"><a href="/api/runs/${id}/report" target="_blank" rel="noopener">Rapor</a> ·
+          <a href="/api/runs/${id}/report?download=1" download>Rapor indir</a> ·
+          <a href="/api/runs/${id}/download" download>JSON indir</a><br>
+          ${LIVE.includes(r.status) ? '' : '<button type="button" class="lnk rerun">Aynı ayarla tekrar çalıştır</button> · '}<button type="button" class="lnk copy">Forma kopyala</button>
+          <button type="button" class="icon del" title="Sil" aria-label="Sil">🗑</button></div></td>
+      <td class="l">${esc(dt(r.created))}${r.owner ? `<br><span class="muted">${esc(r.owner)}</span>` : ''}</td>
       <td class="l">${badge(r.status)} <span class="muted">${esc(r.stages_done ?? 0)}/${esc(r.stages_total ?? '?')}</span></td>
-      <td>${fmt(r.peak_out_tok_per_s, 1)}</td><td>${fmt(r.best_ttft_p50_ms)} ms</td>
-      <td><a href="/api/runs/${encodeURIComponent(r.id)}/report" target="_blank" rel="noopener">Rapor</a>
-        <button type="button" class="icon del" title="Sil" aria-label="Sil">🗑</button></td></tr>`).join('') + '</tbody>'
-    : '<tbody><tr><td class="l muted">Henüz test yok.</td></tr></tbody>';
+      <td>${fmt(r.peak_out_tok_per_s, 1)}</td><td>${fmt(r.best_ttft_p50_ms)} ms</td></tr>`; }).join('') + '</tbody>'
+    : `<tbody><tr><td class="l muted">${H.q ? 'Aramayla eşleşen test yok.' : 'Henüz test yok.'}</td></tr></tbody>`;
+  const from = H.total ? H.page * H.per + 1 : 0, to = H.page * H.per + list.length;
+  $('pgInfo').textContent = H.total ? `${from}–${to} / ${H.total}` : '';
+  $('pgPrev').disabled = H.page === 0; $('pgNext').disabled = (H.page + 1) * H.per >= H.total;
   syncCmp(); markCur();
   return list;
 }
@@ -420,33 +577,146 @@ function groupCell(r, list){
   return `<br><span class="muted">grup: ${esc(g.name || g.id)} · ${g.parallel ? 'aynı anda' : 'sırayla'}</span>` +
     (ids.length > 1 ? ` <a href="/api/compare?ids=${ids.join(',')}" target="_blank" rel="noopener">Grubu karşılaştır</a>` : '');
 }
+let hqTimer = null;
+$('hq').oninput = () => { clearTimeout(hqTimer); hqTimer = setTimeout(() => { H.q = $('hq').value.trim(); H.page = 0; loadHistory(); }, 250); };
+$('pgPrev').onclick = () => { H.page = Math.max(0, H.page - 1); loadHistory(); };
+$('pgNext').onclick = () => { H.page++; loadHistory(); };
 $('hist').addEventListener('click', async e => {
   const tr = e.target.closest('tr[data-id]'); if (!tr) return;
   const id = tr.dataset.id;
   if (e.target.classList.contains('sel')) { e.target.checked ? sel.add(id) : sel.delete(id); syncCmp(); }
+  else if (e.target.closest('.rerun')) rerun(id);
+  else if (e.target.closest('.copy')) copyToForm(id);
   else if (e.target.closest('.del')) {
     if (!confirm('Bu test silinsin mi?')) return;
     try { await api('/api/runs/' + encodeURIComponent(id), {method:'DELETE'}); } catch(err){ alert(err.message); }
     if (id === curId) { clearTimeout(timer); curId = lastRun = null; $('activeBody').className = 'muted'; $('activeBody').textContent = 'Çalışan test yok.'; }
     sel.delete(id); loadHistory();
   }
-  else if (!e.target.closest('a')) loadRun(id);
+  else if (!e.target.closest('a')) { follow = LIVE.includes(tr.dataset.st); loadRun(id); }
 });
 $('cmp').onclick = () => {
   if (sel.size > 8) alert('En fazla 8 test karşılaştırılabilir; seçtiğin ilk 8 test kullanılacak (' + sel.size + ' seçili).');
   window.open('/api/compare?ids=' + [...sel].map(encodeURIComponent).join(','), '_blank', 'noopener');
 };
 
+/* ---- run import ---- */
+$('impBtn').onclick = () => $('impFile').click();
+$('impFile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  try {
+    const r = await api('/api/runs/import', {method:'POST', body: fd});
+    showHist('İçe aktarıldı: ' + f.name, 'ok');
+    H.page = 0; await loadHistory(); follow = false; loadRun(r.id);
+  } catch(err){ showHist('İçe aktarma hatası: ' + err.message, 'err'); }
+  e.target.value = '';
+};
+
+/* ---- copy to form / run again ---- */
+function fillForm(c){
+  const e = c.endpoint || {}, d = c.dataset || {}, l = c.load || {}, s = c.slo || {}, p = c.prometheus || {};
+  const set = (id, v) => { if (v != null) $(id).value = v; };
+  tgtRows().forEach(r => r.remove()); syncTargets();
+  set('name', c.name || ''); set('labels', Object.entries(c.labels || {}).map(([k, v]) => k + '=' + v).join('\n'));
+  set('ep_type', e.type || 'url'); set('ep_url', e.url || ''); set('ep_name', e.name || ''); set('ep_ns', e.namespace || '');
+  set('ep_port', e.port || 8080); set('ep_scheme', e.scheme || 'http'); set('ep_key', ''); set('ep_metrics', e.metrics_url || '');
+  $('ep_verify').checked = e.verify_tls !== false;
+  set('ep_headers', Object.keys(e.headers || {}).map(k => k + ': ').join('\n')); // the stored values are masked
+  set('model', c.model || ''); set('ep_tname', '');
+  set('ds_type', d.type || 'synthetic'); set('in_tok', d.input_tokens); set('in_std', d.input_std); set('out_tok', d.output_tokens);
+  set('out_std', d.output_std); set('prefix', d.shared_prefix_tokens); $('preset').value = '';
+  $(l.mode === 'rate' ? 'mode_r' : 'mode_c').checked = true;
+  set('levels', (l.levels || []).join(',')); set('reqs', l.requests_per_stage); set('maxc', l.max_concurrency); set('burst', l.burstiness);
+  set('warmup', l.warmup); set('timeout', l.timeout_s);
+  $('ignore_eos').checked = c.ignore_eos !== false;
+  set('slo_ttft', s.ttft_ms); set('slo_tpot', s.tpot_ms);
+  $('prom_en').checked = p.enabled !== false; set('prom_url', p.url || ''); set('prom_sel', p.gpu_selector || '');
+  $('local_gpu').checked = c.local_gpu !== false;
+  vis();
+  if (d.type === 'custom') { savedCustom = d.custom_name || ''; loadDatasets(savedCustom); }
+}
+async function copyToForm(id){
+  try {
+    const r = await api('/api/runs/' + encodeURIComponent(id));
+    fillForm(r.config || {});
+    show($('formMsg'), 'Forma kopyalandı: ' + (r.name || r.id) + '. API anahtarı ve header değerleri kaydedilmediği için gerekiyorsa yeniden girin.', 'ok');
+    $('form').scrollIntoView({behavior: 'smooth', block: 'start'});
+    $('name').focus({preventScroll: true});
+  } catch(err){ showHist(err.message, 'err'); }
+}
+let rrDone = null;
+function askRerun(r){
+  const ep = r.config.endpoint || {}, hn = Object.keys(ep.headers || {});
+  $('rrInfo').textContent = `${r.name || r.id} · ${ep.url || [ep.name, ep.namespace].filter(Boolean).join('/')} · model: ${(r.resolved && r.resolved.model) || r.config.model || '(otomatik)'}. Ayarlar aynen gönderilir; API anahtarı ve header değerleri kaydedilmediği için gerekiyorsa yeniden girin.`;
+  $('rr_key').value = ''; $('rr_headers').value = hn.map(k => k + ': ').join('\n'); $('rrHdrBox').hidden = !hn.length; show($('rrMsg'), '');
+  return new Promise(res => { rrDone = res; $('rr').showModal(); });
+}
+$('rrForm').onsubmit = e => {
+  e.preventDefault();
+  try {
+    const out = {key: $('rr_key').value, headers: parseHeaders($('rr_headers').value)}, f = rrDone;
+    rrDone = null; $('rr').close(); f(out);
+  } catch(err){ show($('rrMsg'), err.message, 'err'); }
+};
+$('rrCancel').onclick = () => $('rr').close();
+$('rr').addEventListener('close', () => { if (rrDone) { const f = rrDone; rrDone = null; f(null); } });
+async function rerun(id){
+  let r;
+  try { r = await api('/api/runs/' + encodeURIComponent(id)); } catch(err){ return showHist(err.message, 'err'); }
+  const sec = await askRerun(r);
+  if (!sec) return;
+  const cfg = structuredClone(r.config);
+  cfg.endpoint = Object.assign(cfg.endpoint || {}, {api_key: sec.key, headers: sec.headers});
+  try {
+    const res = await api('/api/runs', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(cfg)});
+    showHist('', 'ok'); follow = true; H.page = 0; await loadHistory(); loadRun(res.id);
+  } catch(err){ showHist('Çalıştırılamadı: ' + err.message, 'err'); }
+}
+
+/* ---- report builder ---- */
+let metricList = null;
+const DEFAULT_METRICS = ['out_tok_per_s', 'ttft.p95', 'tpot.p95', 'goodput_pct'];
+$('rbOpen').onclick = async () => {
+  if (sel.size > 8) return showHist('Özel raporda en fazla 8 test olabilir (' + sel.size + ' seçili).', 'err');
+  showHist('');
+  if (!metricList) { try { metricList = await api('/api/metrics'); } catch(err){ return showHist(err.message, 'err'); } }
+  $('rbRuns').innerHTML = [...sel].map(id => `<label class="f"><span>${esc(id)}</span><input type="text" data-id="${esc(id)}" value="${esc(known[id] || '')}" placeholder="rapordaki ad"></label>`).join('');
+  $('rbMetrics').innerHTML = metricList.map(m => `<label data-s="${esc((m.label + ' ' + m.key).toLowerCase())}"><input type="checkbox" value="${esc(m.key)}" ${DEFAULT_METRICS.includes(m.key) ? 'checked' : ''}>${esc(m.label)} <span class="muted">${esc(m.unit)}</span></label>`).join('');
+  $('rb_filter').value = ''; show($('rbMsg'), '');
+  $('rb').showModal();
+};
+$('rb_filter').oninput = () => {
+  const q = $('rb_filter').value.trim().toLowerCase();
+  $('rbMetrics').querySelectorAll('label').forEach(l => l.hidden = !!q && !l.dataset.s.includes(q));
+};
+$('rbCancel').onclick = () => $('rb').close();
+$('rbForm').onsubmit = async e => {
+  e.preventDefault();
+  const w = window.open('', '_blank'); // opened now, while the click still counts for the pop-up blocker
+  if (!w) return show($('rbMsg'), 'Yeni pencere engellendi: bu site için açılır pencerelere izin verin.', 'err');
+  const body = {title: $('rb_title').value.trim(),
+    runs: [...$('rbRuns').querySelectorAll('input')].map(i => ({id: i.dataset.id, name: i.value.trim()})),
+    metrics: [...$('rbMetrics').querySelectorAll('input:checked')].map(i => i.value)};
+  try {
+    const r = await fetch('/api/report', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+    if (!r.ok) { let d = 'HTTP ' + r.status; try { d = (await r.json()).detail || d; } catch(x){} throw new Error(d); }
+    const html = await r.text();
+    w.location.href = URL.createObjectURL(new Blob([html], {type: 'text/html'}));
+    $('rb').close();
+  } catch(err){ w.close(); show($('rbMsg'), err.message, 'err'); }
+};
+
 /* ---- start ---- */
 $('form').onsubmit = async e => {
   e.preventDefault();
   const m = $('formMsg'), b = $('start'); show(m, '');
-  let cfg; try { cfg = config(); } catch(err){ return show(m, err.message); }
+  let cfg; try { cfg = config(); } catch(err){ return show(m, err.message, 'err'); }
   b.disabled = true;
   try {
     const r = await api('/api/runs', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(cfg)});
-    saveForm(); await loadHistory(); loadRun(r.id);
-  } catch(err){ show(m, err.message); }
+    saveForm(); follow = true; H.page = 0; await loadHistory(); loadRun(r.id);
+  } catch(err){ show(m, err.message, 'err'); }
   b.disabled = false;
 };
 
@@ -454,7 +724,7 @@ $('form').onsubmit = async e => {
 restoreForm(); vis();
 applyTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 loadDatasets();
-loadHistory().then(list => { const r = list && list.find(x => x.status === 'running'); if (r) loadRun(r.id); });
+loadHistory().then(list => { const r = list && (list.find(x => x.status === 'running') || list.find(x => x.status === 'queued')); if (r) { follow = true; loadRun(r.id); } });
 setInterval(loadHistory, 10000);
 </script>
 </body>
