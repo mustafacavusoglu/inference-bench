@@ -107,6 +107,11 @@ function insights(run) {
   out.push(`${lvl(run, ref.level)} seviyesinde bir isteğin süresinin %${(ref.ttft.mean / total * 100).toFixed(0)}'i ilk token'a kadar ` +
     `(kuyruk + prefill), %${(ref.decode.mean / total * 100).toFixed(0)}'i token üretimine (decode) gidiyor. ` +
     `Ortalama giriş ${f(ref.in_tokens_mean)} / çıkış ${f(ref.out_tokens_mean)} token.`);
+  if (ref.network_ms != null && g(ref, "server", "ttft_ms") != null) {
+    const tot = ref.server.ttft_ms + ref.network_ms, share = tot > 0 ? ref.network_ms / tot * 100 : 0;
+    out.push(`${lvl(run, ref.level)} seviyesinde ilk token süresinin (ortalama ${f(tot)} ms) yaklaşık %${share.toFixed(0)}'i (~${f(ref.network_ms)} ms) ` +
+      `vLLM'in dışında geçiyor: ağ, Route/gateway ve proxy katmanları` + (share >= 25 ? "; bu pay yüksek, istemciyi modele daha yakın bir yerden (aynı kümeden) çalıştırıp farkı kontrol edin." : "."));
+  }
   if (st[0].user_tok_per_s)
     out.push(`Tek kullanıcı, yanıtı saniyede ~${f(st[0].user_tok_per_s)} token hızında görür (insan okuma hızı ~5–10 token/s).`);
   const cq = Math.max(0, ...st.map(s => g(s, "client_queue", "p95") || 0));
@@ -327,6 +332,7 @@ function timeline(run) {
   tr = has("kv") ? [plain(t, col("kv"), "KV cache %", C[3])] : [];
   if (gs.length) tr.push(plain(gs.map(p => p.t), gs.map(p => p.util), "GPU util %", C[6]));
   if (tr.length) panels.push(["Doluluk (%)", tr, {range: [0, 105]}]);
+  if (has("cpu_pct")) panels.push(["İstemci (ibench) CPU %", [plain(t, col("cpu_pct"), "İstemci CPU %", C[5])]]);
 
   // stacked panels on one shared time axis (never two y scales in one panel)
   const n = panels.length, gap = 0.09, h = (1 - gap * (n - 1)) / n, lay = {margin: {l: 56, r: 16, t: 56, b: 40}, shapes: [], annotations: []}, out = [];
@@ -383,10 +389,10 @@ function compareCharts(runs) {
 const table = (head, rows) => `<div class="tbl"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 
 function stageTable(run) {
-  const slo = run.config.slo, steady = run.stages.some(s => s.steady_out_tok_per_s != null), ttfo = run.stages.some(s => s.ttfo);
+  const slo = run.config.slo, steady = run.stages.some(s => s.steady_out_tok_per_s != null), ttfo = run.stages.some(s => s.ttfo), net = run.stages.some(s => s.network_ms != null);
   const bad = (v, lim) => v != null && v > lim ? ' class="bad"' : "";
   const head = ["Yük", "Başarılı", "İstek/s", "Çıkış tok/s", ...(steady ? ["Kararlı tok/s"] : []), "TTFT p50", "TTFT p95", "TTFT p99",
-    ...(ttfo ? ["TTFO p95"] : []), "TPOT p50", "TPOT p95", "ITL p99", "E2E p95 (s)", "Goodput", "Kuyruk ms", "Prefill ms", "KV max", "GPU ort."];
+    ...(ttfo ? ["TTFO p95"] : []), "TPOT p50", "TPOT p95", "ITL p99", "E2E p95 (s)", "Goodput", "Kuyruk ms", "Prefill ms", ...(net ? ["Ağ/proxy ms"] : []), "KV max", "GPU ort."];
   const rows = run.stages.map(s => {
     if (!s.ttft) return `<tr><td>${esc(lvl(run, s.level))}</td><td colspan="${head.length - 1}">tüm istekler başarısız: ${esc(((s.error_samples || [])[0] || {}).error)}</td></tr>`;
     const sv = s.server || {}, gp = s.gpu || {};
@@ -396,10 +402,14 @@ function stageTable(run) {
       (ttfo ? `<td>${f(g(s, "ttfo", "p95"))}</td>` : "") +
       `<td>${f(g(s, "tpot", "p50"), 1)}</td><td${bad(g(s, "tpot", "p95"), slo.tpot_ms)}>${f(g(s, "tpot", "p95"), 1)}</td>` +
       `<td>${f(g(s, "itl", "p99"), 1)}</td><td>${f(s.e2e.p95 / 1000, 2)}</td><td>${f(s.goodput_pct, 0, "%")}</td>` +
-      `<td>${f(sv.queue_ms)}</td><td>${f(sv.prefill_ms)}</td><td>${f(sv.kv_cache_max_pct, 0, "%")}</td><td>${f(gp.util_mean, 0, "%")}</td></tr>`;
+      `<td>${f(sv.queue_ms)}</td><td>${f(sv.prefill_ms)}</td>` + (net ? `<td>${f(s.network_ms)}</td>` : "") + `<td>${f(sv.kv_cache_max_pct, 0, "%")}</td><td>${f(gp.util_mean, 0, "%")}</td></tr>`;
   });
   return table(head, rows);
 }
+
+// config.labels as escaped "key=value, ..." text (cells are HTML)
+const labelPairs = run => Object.entries((run.config || {}).labels || {}).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => `${k}=${v}`);
+const labelText = run => labelPairs(run).map(esc).join(", ");
 
 function compareTable(runs) {
   const rows = runs.map((r, i) => {
@@ -407,9 +417,9 @@ function compareTable(runs) {
     return `<tr><td><span class="dot" style="background:${C[i % C.length]}"></span>${esc(r.name)}</td><td>${esc((r.resolved || {}).model || "")}</td>` +
       `<td>${rec ? G(rec.level) : "Yok"}</td><td>${rec ? f(rec.out_tok_per_s) : "–"}</td><td>${peak ? f(tok(peak)) : "–"}</td>` +
       `<td>${st.length ? f(st[0].ttft.p50) : "–"}</td><td>${st.length ? f(st[0].user_tok_per_s) : "–"}</td>` +
-      `<td>${(r.stages || []).reduce((a, s) => a + s.errors, 0)}</td></tr>`;
+      `<td>${(r.stages || []).reduce((a, s) => a + s.errors, 0)}</td><td>${labelText(r)}</td></tr>`;
   });
-  return table(["Test", "Model", "SLO içi kapasite", "SLO'da tok/s", "Tepe tok/s", "TTFT p50 (ms, en düşük yük)", "Kullanıcı tok/s", "Hata"], rows);
+  return table(["Test", "Model", "SLO içi kapasite", "SLO'da tok/s", "Tepe tok/s", "TTFT p50 (ms, en düşük yük)", "Kullanıcı tok/s", "Hata", "Etiketler"], rows);
 }
 
 function configBlock(run) {
@@ -424,6 +434,11 @@ function configBlock(run) {
     ["Yük", `${ld.mode} · seviyeler ${(ld.levels || []).map(G).join(", ")} · seviye başına ${ld.requests_per_stage} istek` + (ld.mode === "rate" && ld.burstiness != null ? ` · burstiness ${G(ld.burstiness)}` : "")],
     ["ignore_eos", c.ignore_eos], ["SLO", `p95 TTFT ≤ ${G(c.slo.ttft_ms)} ms, p95 TPOT ≤ ${G(c.slo.tpot_ms)} ms`],
     ["Kalibrasyon", cal.tokens_per_word != null ? `${cal.tokens_per_word} token/kelime` : "–"],
+    ["Etiketler", labelPairs(run).join(", ") || null], ["ibench sürümü", rs.ibench_version],
+    ["İstemci", rs.client ? `${rs.client.os}/${rs.client.arch} · ${rs.client.cpus} CPU · ${rs.client.hostname}` : null],
+    ["Ağ (istemci → endpoint)", rs.network ? `RTT p50 ${f(rs.network.rtt_ms_p50, 2)} ms · p95 ${f(rs.network.rtt_ms_p95, 2)} ms · bağlantı kurma ${f(rs.network.connect_ms, 2)} ms` : null],
+    ["vLLM sürümü", rs.server_version || null],
+    ["vLLM KV cache ayarı", Object.entries(rs.cache_config || {}).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => `${k}=${v}`).join(", ") || null],
     ["Başlangıç / bitiş", `${run.created} → ${run.finished || "…"}`], ["Durum", run.status]];
   return `<dl class="cfg">${data.filter(([, v]) => v != null).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
 }
@@ -437,6 +452,8 @@ const GLOSSARY = `
 <dt>Goodput</dt><dd>Hem TTFT hem TPOT SLO'sunu karşılayan isteklerin oranı. Ham throughput yerine kapasite planlamasında bu kullanılmalı.</dd>
 <dt>SLO içi kapasite</dt><dd>p95 TTFT ve p95 TPOT hedefin altında, hata oranı %1'in altında kalan en yüksek yük seviyesi.</dd>
 <dt>KV cache</dt><dd>Aktif isteklerin bağlamını tutan GPU belleği. %100'e yaklaşınca yeni istekler kuyrukta bekler veya preempt edilir.</dd>
+<dt>Ağ/proxy ms</dt><dd>İstemcinin ölçtüğü ortalama TTFT ile vLLM'in kendi ortalama TTFT'si (/metrics) arasındaki fark: ağ, Route/gateway ve proxy katmanlarında geçen süre. İstemci kuyruğu hariçtir; sunucu TTFT'si yoksa boş.</dd>
+<dt>İstemci sağlığı</dt><dd>ibench sürecinin CPU kullanımı, 100 ms'lik zamanlayıcının gecikmesi ve ağ trafiği. CPU %85'in üstünde ya da gecikme p99 50 ms'nin üstünde ise sonuçlar istemci sınırlı olabilir (uyarı verilir).</dd>
 <dt>TTFO</dt><dd>Reasoning modellerde ilk çıktı (düşünme dışı) token'ına kadar geçen süre.</dd>
 </dl>`;
 
@@ -450,7 +467,7 @@ function metricCharts(runs, ms) {
   const xl = levelsOf(runs), slo = runs[0].config.slo;
   return ms.map(m => {
     const tr = runs.map((r, i) => { const st = stages(r); return line(st.map(s => s.level), st.map(s => metricVal(s, m)), r.name, C[i % C.length]); });
-    const lim = limitOf(m.key, slo), ylog = m.unit === "ms", lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: m.unit}}, showlegend: runs.length > 1};
+    const lim = limitOf(m.key, slo), ylog = m.unit === "ms" && !/^(network_ms|client\.)/.test(m.key), lay ={xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: m.unit}}, showlegend: runs.length > 1};
     return chart(m.label, tr, lim ? sloH(lay, lim, `${G(lim)} ms`, ylog && logAxis) : lay, {xlog: xl, ylog});
   });
 }

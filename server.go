@@ -260,16 +260,17 @@ func newRunID() string {
 
 func (s *server) list(w http.ResponseWriter, _ *http.Request) {
 	type item struct {
-		ID          string   `json:"id"`
-		Name        string   `json:"name"`
-		Status      string   `json:"status"`
-		Created     string   `json:"created"`
-		Owner       string   `json:"owner,omitempty"`
-		Model       string   `json:"model"`
-		StagesDone  int      `json:"stages_done"`
-		StagesTotal int      `json:"stages_total"`
-		PeakOut     *float64 `json:"peak_out_tok_per_s"`
-		BestTTFT    *float64 `json:"best_ttft_p50_ms"`
+		ID          string            `json:"id"`
+		Name        string            `json:"name"`
+		Status      string            `json:"status"`
+		Created     string            `json:"created"`
+		Owner       string            `json:"owner,omitempty"`
+		Model       string            `json:"model"`
+		StagesDone  int               `json:"stages_done"`
+		StagesTotal int               `json:"stages_total"`
+		PeakOut     *float64          `json:"peak_out_tok_per_s"`
+		BestTTFT    *float64          `json:"best_ttft_p50_ms"`
+		Labels      map[string]string `json:"labels,omitempty"`
 	}
 	files, _ := filepath.Glob(filepath.Join(s.runsDir(), "*.json"))
 	sort.Sort(sort.Reverse(sort.StringSlice(files)))
@@ -282,7 +283,7 @@ func (s *server) list(w http.ResponseWriter, _ *http.Request) {
 		var r Run
 		json.Unmarshal(run.JSON(), &r) // consistent snapshot of a possibly-running run
 		it := item{ID: r.ID, Name: r.Name, Status: r.Status, Created: r.Created, Owner: r.Owner, Model: r.Config.Model,
-			StagesDone: len(r.Stages), StagesTotal: len(r.Config.Load.Levels)}
+			StagesDone: len(r.Stages), StagesTotal: len(r.Config.Load.Levels), Labels: r.Config.Labels}
 		if r.Resolved != nil {
 			it.Model = r.Resolved.Model
 		}

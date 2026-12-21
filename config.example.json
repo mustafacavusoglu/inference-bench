@@ -1,5 +1,6 @@
 {
   "name": "my-model on my-gpu",
+  "labels": { "gpu": "H100", "node_arch": "amd64", "quant": "fp8", "tp": "1" },
   "endpoint": {
     "type": "url",
     "url": "http://my-model.my-namespace.svc.cluster.local:8080"

@@ -77,6 +77,7 @@ a{color:var(--accent)}
         <option value="litellm">LiteLLM</option><option value="service">Kubernetes Service</option>
         <option value="route">OpenShift Route</option><option value="pod">Pod</option><option value="url">Doğrudan URL</option>
       </select></div>
+    <div class="f full"><label for="labels">Etiketler (opsiyonel, her satıra bir tane: <code>anahtar=değer</code>; raporda ve geçmişte görünür)</label><textarea id="labels" rows="2" spellcheck="false" placeholder="gpu=H100&#10;node_arch=arm64&#10;quant=fp8&#10;tp=2"></textarea></div>
   </div>
   <div class="hint" id="ep_hint" style="margin-bottom:10px"></div>
   <div class="row">
@@ -235,6 +236,17 @@ function headers(){
   }
   return h;
 }
+function labels(){
+  const l = {};
+  for (const line of $('labels').value.split('\n')) {
+    if (!line.trim()) continue;
+    const i = line.indexOf('=');
+    if (i < 1) throw new Error('Etiket satırı "anahtar=değer" biçiminde olmalı: ' + line.trim());
+    l[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return l;
+}
+const labelStr = l => Object.entries(l || {}).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => k + '=' + v).join(', ');
 function endpoint(){
   return {
     type: $('ep_type').value, url: $('ep_url').value.trim(), name: $('ep_name').value.trim(), namespace: $('ep_ns').value.trim(),
@@ -251,7 +263,7 @@ function config(){
   const ep = endpoint(), model = $('model').value.trim();
   if (ep.type === 'litellm' && !model) throw new Error('LiteLLM için model adı zorunlu ("Bağlantıyı test et" ile listeyi alabilirsiniz).');
   return {
-    name: $('name').value.trim(), endpoint: ep, model,
+    name: $('name').value.trim(), labels: labels(), endpoint: ep, model,
     dataset: {type: ds, custom_name: ds === 'custom' ? $('ds_custom').value : '',
       input_tokens: num('in_tok', 512), input_std: num('in_std', 0), output_tokens: num('out_tok', 256), output_std: num('out_std', 0),
       shared_prefix_tokens: num('prefix', 0)},
@@ -265,7 +277,7 @@ function config(){
   };
 }
 const SKIP = new Set(['ep_key','ds_file','preset']);
-const fields = () => [...$('form').querySelectorAll('input[id],select[id]')].filter(e => !SKIP.has(e.id));
+const fields = () => [...$('form').querySelectorAll('input[id],select[id],textarea#labels')].filter(e => !SKIP.has(e.id));
 function saveForm(){
   const o = {}; fields().forEach(e => o[e.id] = (e.type === 'checkbox' || e.type === 'radio') ? e.checked : e.value);
   store.set('llmbench-last', JSON.stringify(o));
@@ -350,7 +362,7 @@ function renderRun(r){
   $('activeBody').className = '';
   $('activeBody').innerHTML = `
     <div class="top"><div><b>${esc(r.name || r.id)}</b> ${badge(r.status)}<br>
-      <span class="muted">${esc((r.resolved && r.resolved.model) || cfg.model || '')} · ${esc(dt(r.created))}</span></div>
+      <span class="muted">${esc((r.resolved && r.resolved.model) || cfg.model || '')} · ${esc(dt(r.created))}</span>${cfg.labels && Object.keys(cfg.labels).length ? `<br><span class="muted">${esc(labelStr(cfg.labels))}</span>` : ''}</div>
       <div class="btns">${running ? '<button type="button" class="danger" id="stop">Durdur</button>'
         : `<a href="/api/runs/${encodeURIComponent(r.id)}/report" target="_blank" rel="noopener">Raporu aç</a>`}</div></div>
     ${running || p.total ? `<div class="bar"><div style="width:${pct}%"></div></div>
@@ -392,7 +404,7 @@ async function loadHistory(){
   [...sel].forEach(id => { if (!list.some(r => r.id === id)) sel.delete(id); });
   $('hist').innerHTML = list.length ? `<thead><tr><th></th><th>Ad / model</th><th class="l">Tarih / sahip</th><th class="l">Durum</th><th>Tepe tok/s</th><th>En iyi TTFT p50</th><th></th></tr></thead><tbody>` +
     list.map(r => `<tr data-id="${esc(r.id)}"><td><input type="checkbox" class="sel" ${sel.has(r.id) ? 'checked' : ''}></td>
-      <td class="l"><b>${esc(r.name || r.id)}</b><br><span class="muted">${esc(r.model || '')}</span></td><td class="l">${esc(dt(r.created))}${r.owner ? `<br><span class="muted">${esc(r.owner)}</span>` : ''}</td>
+      <td class="l"><b>${esc(r.name || r.id)}</b><br><span class="muted">${esc(r.model || '')}</span>${r.labels ? `<br><span class="muted">${esc(labelStr(r.labels))}</span>` : ''}</td><td class="l">${esc(dt(r.created))}${r.owner ? `<br><span class="muted">${esc(r.owner)}</span>` : ''}</td>
       <td class="l">${badge(r.status)} <span class="muted">${esc(r.stages_done ?? 0)}/${esc(r.stages_total ?? '?')}</span></td>
       <td>${fmt(r.peak_out_tok_per_s, 1)}</td><td>${fmt(r.best_ttft_p50_ms)} ms</td>
       <td><a href="/api/runs/${encodeURIComponent(r.id)}/report" target="_blank" rel="noopener">Rapor</a>

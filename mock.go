@@ -43,6 +43,7 @@ func (m *mockServer) handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/chat/completions", m.chat)
 	mux.HandleFunc("GET /metrics", m.metrics)
+	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"version":"0.0.0-mock"}`) })
 	return mux
 }
 
@@ -121,6 +122,7 @@ func (m *mockServer) metrics(w http.ResponseWriter, _ *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	lab := fmt.Sprintf(`{model_name=%q}`, m.model)
+	fmt.Fprintf(w, "vllm:cache_config_info{block_size=\"16\",num_gpu_blocks=\"%d\",gpu_memory_utilization=\"0.9\",engine=\"0\"} 1\n", m.kvCap/16)
 	fmt.Fprintf(w, "vllm:num_requests_running%s %d\nvllm:num_requests_waiting%s %d\nvllm:kv_cache_usage_perc%s %g\n",
 		lab, m.running, lab, m.waiting, lab, float64(m.kv)/float64(m.kvCap))
 	for name, h := range m.hist {
