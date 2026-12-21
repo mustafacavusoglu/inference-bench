@@ -65,6 +65,8 @@ type DatasetCfg struct {
 	OutputTokens       int     `json:"output_tokens"`
 	OutputStd          float64 `json:"output_std"`
 	SharedPrefixTokens int     `json:"shared_prefix_tokens"`
+	// Images adds generated PNG images to every user message, for VLMs (workload.go).
+	Images *ImageCfg `json:"images,omitempty"`
 }
 
 type LoadCfg struct {
@@ -115,6 +117,12 @@ type Config struct {
 	GPUs int `json:"gpus,omitempty"`
 	// Plan asks for a capacity plan (replicas, GPUs, cost) for a target load; see capacity.go.
 	Plan *PlanCfg `json:"plan,omitempty"`
+	// Request-level workload options (workload.go): extra fields merged into every chat request, a weighted
+	// model / LoRA mix instead of model, and an OpenAI tools array with tool_choice.
+	ExtraBody  map[string]any  `json:"extra_body,omitempty"`
+	Models     []ModelWeight   `json:"models,omitempty"`
+	Tools      json.RawMessage `json:"tools,omitempty"`
+	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
 }
 
 // parseConfig unmarshals over defaults, so omitted fields keep sensible values.
@@ -161,7 +169,7 @@ func (c Config) validate() error {
 	switch {
 	case !in(c.Endpoint.Type, "litellm", "service", "route", "pod", "url"):
 		return errors.New("endpoint.type: litellm | service | route | pod | url")
-	case c.Endpoint.Type == "litellm" && c.Model == "":
+	case c.Endpoint.Type == "litellm" && c.Model == "" && len(c.Models) == 0:
 		return errors.New("LiteLLM için model adı gerekli")
 	case hasURLSecret(c.Endpoint.URL) || hasURLSecret(c.Endpoint.MetricsURL):
 		return errors.New("endpoint.url / metrics_url içinde kullanıcı:parola veya sorgu (?token=...) olmasın: run dosyasına yazılır. api_key veya headers kullanın")
@@ -209,6 +217,9 @@ func (c Config) validate() error {
 		return err
 	}
 	if err := validatePlan(c); err != nil {
+		return err
+	}
+	if err := validateWorkload(c); err != nil {
 		return err
 	}
 	for _, v := range l.Levels {
@@ -290,6 +301,8 @@ type Stage struct {
 	Client        *ClientStats `json:"client"`     // load generator health during this stage
 	NetworkMs     *float64     `json:"network_ms"` // client TTFT mean - server TTFT mean (>= 0); null without server TTFT
 	sendTTFT      float64      // mean TTFT counted from the real send (not the scheduled arrival)
+	ByModel       []ModelStat  `json:"by_model,omitempty"`      // config.models: per-model breakdown (workload.go)
+	ToolCallPct   *float64     `json:"tool_call_pct,omitempty"` // with tools: % of OK requests whose answer had tool_calls
 }
 
 type TSPoint struct {
@@ -849,6 +862,8 @@ type Result struct {
 	In                 int       // -1 when the server sent no usage
 	Out                int
 	SawReasoning       bool
+	Model              string // model of the request (config.models mix)
+	ToolCall           bool   // the answer streamed tool_calls deltas
 }
 
 func ms(d time.Duration) float64 { return float64(d) / 1e6 }
@@ -1115,6 +1130,7 @@ type Runner struct {
 	lag              *lagMeter
 	t0               time.Time
 	cancel           context.CancelFunc
+	wl               *workloadState // config.models picker; nil = every request goes to model
 }
 
 func NewRunner(id string, cfg Config, dataDir string, save func(*Run)) *Runner {
@@ -1167,6 +1183,7 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 	if ignoreEOS {
 		body["ignore_eos"], body["min_tokens"] = true, rq.MaxTokens
 	}
+	r.Model = rn.shapeBody(body) // extra_body, tools, model mix (workload.go)
 	b, _ := json.Marshal(body)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(rn.cfg.Load.TimeoutS*float64(time.Second)))
 	defer cancel()
@@ -1238,7 +1255,9 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 		for _, c := range ch.Choices {
 			finished = finished || (c.FinishReason != nil && *c.FinishReason != "")
 			d := c.Delta
-			answer := d.Content != "" || (len(d.ToolCalls) > 0 && string(d.ToolCalls) != "null")
+			tool := len(d.ToolCalls) > 0 && string(d.ToolCalls) != "null" // tool_call deltas are answer tokens (TTFT)
+			answer := d.Content != "" || tool
+			r.ToolCall = r.ToolCall || tool
 			thinking := d.ReasoningContent != "" || d.Reasoning != ""
 			if !answer && !thinking {
 				continue // role-only / empty chunks don't count as tokens
@@ -1320,7 +1339,7 @@ func (rn *Runner) withNonce(msgs []Message) []Message {
 			break
 		}
 	}
-	return out
+	return rn.addImages(out) // dataset.images (workload.go)
 }
 
 // draw returns the next index of a shuffled deck of n items: no repeats until all n are used, then a new shuffle.
@@ -1805,6 +1824,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 		return err
 	}
 	rn.model = cfg.Model
+	rn.initWorkload(models, seed) // config.models (workload.go)
 	if rn.model == "" && len(models) > 0 {
 		rn.model = models[0]
 	}
@@ -1885,6 +1905,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 		}
 		m1 := rn.scrapeNow(ctx)
 		s := summarize(level, results, cfg.SLO)
+		workloadStage(cfg, &s, results) // by_model, tool_call_pct (workload.go)
 		s.TStart, s.TEnd = round(w0.Sub(rn.t0).Seconds(), 1), round(w1.Sub(rn.t0).Seconds(), 1)
 		windows = append(windows, [2]time.Time{w0, w1})
 		var cpuMean float64

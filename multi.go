@@ -31,7 +31,7 @@ type MultiConfig struct {
 }
 
 // targetKeys are the fields a target may set; everything else is shared.
-var targetKeys = map[string]bool{"name": true, "endpoint": true, "model": true, "slo": true, "dataset": true, "load": true, "ignore_eos": true}
+var targetKeys = map[string]bool{"name": true, "endpoint": true, "model": true, "models": true, "slo": true, "dataset": true, "load": true, "ignore_eos": true}
 
 var slugRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -69,7 +69,7 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 		}
 		for k := range tm {
 			if !targetKeys[k] {
-				return mc, true, fmt.Errorf("targets[%d]: bilinmeyen alan %q (hedefte yazılabilir: name, endpoint, model, slo, dataset, load, ignore_eos)", i, k)
+				return mc, true, fmt.Errorf("targets[%d]: bilinmeyen alan %q (hedefte yazılabilir: name, endpoint, model, models, slo, dataset, load, ignore_eos)", i, k)
 			}
 		}
 		if _, has := tm["endpoint"]; !has {
@@ -84,6 +84,12 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 			if _, has := tl["levels"]; has && tl["search"] == nil {
 				delete(ml, "search")
 			}
+		}
+		if _, has := tm["models"]; has && tm["model"] == nil { // the target's model or models replaces the shared one
+			delete(m, "model")
+		}
+		if _, has := tm["model"]; has && tm["models"] == nil {
+			delete(m, "models")
 		}
 		if _, has := tm["name"]; !has {
 			m["name"] = fmt.Sprintf("hedef-%d", i+1)

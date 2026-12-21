@@ -165,6 +165,10 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
       <div class="f"><label for="slo_tpot">SLO: TPOT (ms)</label><input type="number" id="slo_tpot" value="100" min="0"></div>
     </div>
     <div class="row">
+      <div class="f full"><label for="extra_body">extra_body (opsiyonel JSON; her isteğe eklenir, ör. Qwen3 düşünme kapalı, örnekleme)</label><textarea id="extra_body" rows="2" spellcheck="false" placeholder='{"chat_template_kwargs": {"enable_thinking": false}, "temperature": 0}'></textarea></div>
+      <div class="f full"><label for="models_mix">Model / LoRA karışımı (opsiyonel, her satıra <code>ad=ağırlık</code>; Model alanı yerine, tek hedefte)</label><textarea id="models_mix" rows="2" spellcheck="false" placeholder="base=3&#10;sql-lora=1"></textarea></div>
+    </div>
+    <div class="row">
       <div class="f chk full"><input type="checkbox" id="prom_en" checked><label for="prom_en">GPU telemetrisi (OpenShift monitoring / DCGM)</label></div>
       <div class="f chk full"><input type="checkbox" id="local_gpu" checked><label for="local_gpu">Yerel GPU telemetrisi (nvidia-smi; Prometheus yoksa bu makinedeki GPU)</label></div>
       <div class="f full"><label for="prom_url">Prometheus URL (boş = cluster içi thanos-querier)</label><input type="text" id="prom_url"></div>
@@ -306,6 +310,23 @@ function labels(){
   }
   return l;
 }
+function extraBody(){
+  const t = $('extra_body').value.trim();
+  if (!t) return undefined;
+  let o; try { o = JSON.parse(t); } catch(e){ throw new Error('extra_body geçerli JSON değil: ' + e.message); }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('extra_body bir JSON nesnesi olmalı: {"anahtar": değer}');
+  return o;
+}
+function modelMix(){
+  const out = [];
+  for (const line of $('models_mix').value.split('\n')) {
+    if (!line.trim()) continue;
+    const i = line.lastIndexOf('='), name = (i < 0 ? line : line.slice(0, i)).trim(), w = i < 0 ? 1 : Number(line.slice(i + 1));
+    if (!name || !isFinite(w) || w < 0) throw new Error('Model karışımı satırı "ad=ağırlık" biçiminde olmalı: ' + line.trim());
+    out.push({name, weight: w});
+  }
+  return out.length ? out : null;
+}
 const labelStr = l => Object.entries(l || {}).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => k + '=' + v).join(', ');
 // endpoint from fields: g(key) returns the input element of the main form or of a target row
 const MAIN = {type:'ep_type', url:'ep_url', name:'ep_name', ns:'ep_ns', port:'ep_port', scheme:'ep_scheme', key:'ep_key', verify:'ep_verify', metrics:'ep_metrics', headers:'ep_headers'};
@@ -331,7 +352,9 @@ const tgtRows = () => [...document.querySelectorAll('#tgtRows .tgt')];
 // one run, or (with extra target rows) a group: the form endpoint is target 1 and no endpoint is shared at the top
 // (a shared api_key would reach every target); POST /api/runs takes both shapes
 function config(){
-  const sh = shared(), name = $('name').value.trim(), model = $('model').value.trim(), rows = tgtRows();
+  const sh = shared(), name = $('name').value.trim(), model = $('model').value.trim(), rows = tgtRows(), mix = modelMix();
+  if (mix && (rows.length || model)) throw new Error('Model karışımı yalnız tek hedefte ve Model alanı boşken kullanılabilir.');
+  if (mix) { const t = target(mainEl, '', mix[0].name, 'Hedef'); delete t.model; return {name, ...sh, ...t, models: mix}; }
   if (!rows.length) return {name, ...sh, ...target(mainEl, '', model, 'Hedef')};
   const targets = [target(mainEl, $('ep_tname').value.trim(), model, 'Hedef 1'),
     ...rows.map((r, i) => target(rowEl(r), rowEl(r)('tname').value.trim(), rowEl(r)('model').value.trim(), 'Hedef ' + (i + 2)))];
@@ -355,7 +378,8 @@ function shared(){
     ignore_eos: $('ignore_eos').checked,
     slo: {ttft_ms: num('slo_ttft', 2000), tpot_ms: num('slo_tpot', 100)},
     prometheus: {enabled: $('prom_en').checked, url: $('prom_url').value.trim(), gpu_selector: $('prom_sel').value.trim()},
-    local_gpu: $('local_gpu').checked
+    local_gpu: $('local_gpu').checked,
+    extra_body: extraBody()
   };
 }
 /* ---- extra targets ---- */
@@ -399,7 +423,7 @@ function syncTargets(){
 $('addTgt').onclick = () => { const r = addTarget(); if (r) rowEl(r)('tname').focus(); };
 
 const SKIP = new Set(['ep_key','ds_file','preset','discSel']);
-const fields = () => [...$('form').querySelectorAll('input[id],select[id],textarea#labels')].filter(e => !SKIP.has(e.id));
+const fields = () => [...$('form').querySelectorAll('input[id],select[id],textarea#labels,textarea#extra_body,textarea#models_mix')].filter(e => !SKIP.has(e.id));
 function saveForm(){
   const o = {}; fields().forEach(e => o[e.id] = (e.type === 'checkbox' || e.type === 'radio') ? e.checked : e.value);
   store.set('llmbench-last', JSON.stringify(o));
@@ -661,6 +685,7 @@ function fillForm(c){
   set('slo_ttft', s.ttft_ms); set('slo_tpot', s.tpot_ms);
   $('prom_en').checked = p.enabled !== false; set('prom_url', p.url || ''); set('prom_sel', p.gpu_selector || '');
   $('local_gpu').checked = c.local_gpu !== false;
+  set('extra_body', c.extra_body ? JSON.stringify(c.extra_body) : ''); set('models_mix', (c.models || []).map(m => m.name + '=' + (m.weight || 1)).join('\n'));
   vis();
   if (d.type === 'custom') { savedCustom = d.custom_name || ''; loadDatasets(savedCustom); }
 }
