@@ -319,6 +319,23 @@ API gateway, tenant ayrımı, özel auth header'ı (`X-Api-Key`, `api-key` gibi)
 
 `ignore_eos` + `min_tokens` çıktı uzunluğunu sabitler. Endpoint bunları reddederse uyarı verilip otomatik kapatılır.
 
+**İstek yükü (örnekleme, LoRA karışımı, tool calling, görüntü)**
+
+```json
+{
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}, "temperature": 0, "top_p": 0.9, "seed": 1},
+  "models": [{"name": "base", "weight": 3}, {"name": "sql-lora", "weight": 1}],
+  "tools": [ ...OpenAI tools dizisi, bkz. tools.example.json... ], "tool_choice": "auto",
+  "dataset": {"images": {"count": 1, "width": 512, "height": 512}}
+}
+```
+
+- `extra_body` (nesne, ≤ 16 KB) her chat isteğine, kalibrasyon istekleri dahil, eklenir: Qwen3 düşünme kontrolü, örnekleme parametreleri, vLLM'in ek alanları. `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `min_tokens`, `ignore_eos` alanlarını ibench yönetir; bunlar doğrulama hatası verir. Rapor "Test ayarları" altında gösterir. Arayüzde: Gelişmiş → extra_body.
+- `models`, `model` yerine kullanılır (ikisi birlikte hata): her istek ağırlığa göre (yok/0 = 1) bir model seçer; seçici run seed'i ile tohumlanır. Başlangıçta `/v1/models` listesinde olmayan her ad için uyarı verilir (vLLM yüklü LoRA adaptörlerini orada listeler; `--enable-lora` / `--lora-modules`). Her aşamada `by_model[]`: `model`, `requests`, `ok`, `errors`, `ttft`, `tpot`; raporda model başına küçük bir tablo. Çok hedefli config'te hedef `models` yazabilir; hedefin `model` ya da `models` alanı ortak olanın yerine geçer. Arayüzde: Gelişmiş → Model / LoRA karışımı (`ad=ağırlık` satırları).
+- `tools` (JSON dizisi, ≤ 64 KB) ve `tool_choice` her isteğe eklenir. `stages[].tool_call_pct`, yanıtında `tool_calls` akan başarılı isteklerin oranıdır. Tool-call parçaları cevap token'ı sayılır; TTFT ilk içerik *ya da* tool-call token'ına kadardır. Hazır örnek: `tools.example.json`.
+- `dataset.images` (`count` 1–8, `width`/`height` 16–2048 piksel, varsayılan 512) her kullanıcı mesajını içerik parçalarına çevirir: metin, ardından `count` adet üretilmiş PNG data URL (run seed'inden rastgele renkli bloklar, her istekte farklı). Kalibrasyon (token/kelime) yalnız metindir; görüntülü isteklerde giriş token sayıları yalnız sunucunun `usage` bilgisinden gelir, `input_tokens` yalnız metin kısmını belirler.
+- `ibench mock -lora sql-lora` ek model adları listeler; mock `tools` varken `tool_calls` döndürür ve görüntü parçalarını kabul eder.
+
 ## Metrikler ve ölçüm yöntemi
 
 **İstemci tarafı (seviye başına)**
@@ -710,6 +727,7 @@ Hepsi `ibench mock` demo verisidir.
 - `mock.go`: sahte vLLM sunucusu
 - `multi.go`: çok hedefli ölçüm (`targets`), `multi.example.json`: örnek config
 - `search.go`: otomatik kapasite araması (`load.search`), `search.example.json`: örnek config
+- `workload.go`: istek yükü seçenekleri (`extra_body`, `models` karışımı, `tools`, `dataset.images`), `tools.example.json`: örnek tools dizisi
 - `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config
 - `sweep_openshift.go`: sweep runtime `openshift` (Kubernetes API ile patch + rollout + geri yükleme)
 - `discovery.go`: "Kümeden seç" için model keşfi (`/api/discover`)

@@ -63,6 +63,7 @@ var reportMetrics = func() map[string]metricDef {
 	add("errors", "Hatalı istek", "istek", 0)
 	add("in_tokens_mean", "Ortalama giriş token", "token", 0)
 	add("out_tokens_mean", "Ortalama çıkış token", "token", 0)
+	add("tool_call_pct", "Tool call oranı", "%", 0)
 	for _, d := range []struct {
 		k, label, unit string
 		digits         int

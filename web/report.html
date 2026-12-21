@@ -409,10 +409,10 @@ const EXP = '<div class="exp"><button type="button" data-exp="csv">CSV indir</bu
 const table = (head, rows) => EXP + `<div class="tbl"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 
 function stageTable(run) {
-  const slo = run.config.slo, steady = run.stages.some(s => s.steady_out_tok_per_s != null), ttfo = run.stages.some(s => s.ttfo), net = run.stages.some(s => s.network_ms != null);
+  const slo = run.config.slo, steady = run.stages.some(s => s.steady_out_tok_per_s != null), ttfo = run.stages.some(s => s.ttfo), net = run.stages.some(s => s.network_ms != null), tc = run.stages.some(s => s.tool_call_pct != null);
   const bad = (v, lim) => v != null && v > lim ? ' class="bad"' : "";
   const head = ["Yük", "Başarılı", "İstek/s", "Çıkış tok/s", ...(steady ? ["Kararlı tok/s"] : []), "TTFT p50", "TTFT p95", "TTFT p99",
-    ...(ttfo ? ["TTFO p95"] : []), "TPOT p50", "TPOT p95", "ITL p99", "E2E p95 (s)", "Goodput", "Kuyruk ms", "Prefill ms", ...(net ? ["Ağ/proxy ms"] : []), "KV max", "GPU ort."];
+    ...(ttfo ? ["TTFO p95"] : []), "TPOT p50", "TPOT p95", "ITL p99", "E2E p95 (s)", "Goodput", "Kuyruk ms", "Prefill ms", ...(net ? ["Ağ/proxy ms"] : []), "KV max", "GPU ort.", ...(tc ? ["Tool call"] : [])];
   const rows = run.stages.map(s => {
     if (!s.ttft) return `<tr><td>${esc(lvl(run, s.level))}</td><td colspan="${head.length - 1}">tüm istekler başarısız: ${esc(((s.error_samples || [])[0] || {}).error)}</td></tr>`;
     const sv = s.server || {}, gp = s.gpu || {};
@@ -422,9 +422,20 @@ function stageTable(run) {
       (ttfo ? `<td>${f(g(s, "ttfo", "p95"))}</td>` : "") +
       `<td>${f(g(s, "tpot", "p50"), 1)}</td><td${bad(g(s, "tpot", "p95"), slo.tpot_ms)}>${f(g(s, "tpot", "p95"), 1)}</td>` +
       `<td>${f(g(s, "itl", "p99"), 1)}</td><td>${f(s.e2e.p95 / 1000, 2)}</td><td>${f(s.goodput_pct, 0, "%")}</td>` +
-      `<td>${f(sv.queue_ms)}</td><td>${f(sv.prefill_ms)}</td>` + (net ? `<td>${f(s.network_ms)}</td>` : "") + `<td>${f(sv.kv_cache_max_pct, 0, "%")}</td><td>${f(gp.util_mean, 0, "%")}</td></tr>`;
+      `<td>${f(sv.queue_ms)}</td><td>${f(sv.prefill_ms)}</td>` + (net ? `<td>${f(s.network_ms)}</td>` : "") + `<td>${f(sv.kv_cache_max_pct, 0, "%")}</td><td>${f(gp.util_mean, 0, "%")}</td>` +
+      (tc ? `<td>${f(s.tool_call_pct, 0, "%")}</td>` : "") + `</tr>`;
   });
   return table(head, rows);
+}
+
+// config.models: one small table per model (stages[].by_model)
+function modelTables(run) {
+  const names = [...new Set((run.stages || []).flatMap(s => (s.by_model || []).map(m => m.model)))];
+  if (!names.length) return "";
+  return `<h2>Model bazında</h2>` + names.map(n => `<h3>${esc(n)}</h3>` + table(["Yük", "Başarılı", "Hata", "TTFT p50", "TTFT p95", "TPOT p50", "TPOT p95"],
+    run.stages.map(s => { const m = (s.by_model || []).find(x => x.model === n) || {};
+      return `<tr><td>${esc(lvl(run, s.level))}</td><td>${m.ok ?? 0}/${m.requests ?? 0}</td><td>${m.errors ?? 0}</td><td>${f(g(m, "ttft", "p50"))}</td><td>${f(g(m, "ttft", "p95"))}</td>` +
+        `<td>${f(g(m, "tpot", "p50"), 1)}</td><td>${f(g(m, "tpot", "p95"), 1)}</td></tr>`; }))).join("");
 }
 
 // config.labels as escaped "key=value, ..." text (cells are HTML)
@@ -465,6 +476,10 @@ function configBlock(run) {
       : ` · max çıkış ${ds.output_tokens}`)],
     ["Yük", `${ld.mode} · ` + (ld.search ? `otomatik arama ${G(ld.search.min)}–${G(ld.search.max)}, en fazla ${ld.search.max_steps} adım` + (ld.search.confirm ? " + doğrulama" : "")
       : `seviyeler ${(ld.levels || []).map(G).join(", ")}`) + ` · seviye başına ${ld.requests_per_stage} istek` + (ld.min_duration_s ? ` · en az ${G(ld.min_duration_s)} s` : "") + (ld.mode === "rate" && ld.burstiness != null ? ` · burstiness ${G(ld.burstiness)}` : "")],
+    ["Görüntü (VLM)", ds.images ? `istek başına ${ds.images.count} × ${ds.images.width || 512}×${ds.images.height || 512} PNG; giriş token'ı sunucu usage'ından` : null],
+    ["Model karışımı", (c.models || []).length ? c.models.map(m => `${m.name}=${G(m.weight || 1)}`).join(", ") : null],
+    ["extra_body", c.extra_body && Object.keys(c.extra_body).length ? JSON.stringify(c.extra_body) : null],
+    ["Tools", Array.isArray(c.tools) ? `${c.tools.length} araç` + (c.tool_choice != null ? ` · tool_choice ${JSON.stringify(c.tool_choice)}` : "") : null],
     ["ignore_eos", c.ignore_eos], ["SLO", `p95 TTFT ≤ ${G(c.slo.ttft_ms)} ms, p95 TPOT ≤ ${G(c.slo.tpot_ms)} ms`],
     ["Kalibrasyon", cal.tokens_per_word != null ? `${cal.tokens_per_word} token/kelime` : "–"],
     ["Etiketler", labelPairs(run).join(", ") || null], ["ibench sürümü", rs.ibench_version],
@@ -594,7 +609,7 @@ function render(runs) {
   const charts = stages(run).length ? singleCharts(run) : [], tl = timeline(run);
   if (charts.length % 2) charts[charts.length - 1] = charts[charts.length - 1].replace('class="card"', 'class="card wide"');   // no hole in the grid
   const body = `<div class="kpis">${tiles}</div><h2>Ne anlama geliyor?</h2><div class="insights"><ul>${insights(run).map(i => `<li>${i}</li>`).join("")}${warns}</ul></div>` +
-    `<h2>Grafikler</h2><div class="grid">${charts.join("")}${tl}</div><h2>Seviye bazında sonuçlar</h2>${stageTable(run)}` +
+    `<h2>Grafikler</h2><div class="grid">${charts.join("")}${tl}</div><h2>Seviye bazında sonuçlar</h2>${stageTable(run)}${modelTables(run)}` +
     `<h2>Test ayarları</h2>${configBlock(run)}<h2>Terimler</h2>${GLOSSARY}`;
   return [run.name, `${esc(rs.model || run.config.model)} · ${esc(rs.base_url || "")} · ${esc((run.created || "").slice(0, 16).replace("T", " "))}`, body];
 }

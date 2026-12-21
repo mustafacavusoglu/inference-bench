@@ -271,6 +271,10 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `prometheus.url` | in-cluster Thanos | Only the in-cluster Thanos gets the service account token. For a different URL, put its bearer token in the `IBENCH_PROM_TOKEN` environment variable. |
 | `local_gpu` | `true` | GPU data from `nvidia-smi` on the machine that runs `ibench`. If not available, the result is a warning. |
 | `labels` | none | Free labels for this run, for example `{"gpu": "H100", "node_arch": "arm64", "quant": "fp8", "tp": "2"}`. At most 20 keys. A key has 1 to 40 characters of `a-z 0-9 _ . -`. A value has at most 120 characters. Ask the user for the values. Do not guess them. |
+| `extra_body` | none | Object merged into every chat request, for example `{"chat_template_kwargs": {"enable_thinking": false}, "temperature": 0}`. At most 16 KB. The keys `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `min_tokens`, `ignore_eos` are an error. |
+| `models` | none | Model / LoRA mix instead of `model` (not both): `[{"name": "base", "weight": 3}, {"name": "sql-lora", "weight": 1}]`. Weight missing or 0 = 1. Each request picks a model by weight. A name that `/v1/models` does not list gives a warning. Ask the user for the names. |
+| `tools`, `tool_choice` | none | OpenAI tools array (at most 64 KB) and tool choice, sent with every request. Example: `tools.example.json`. |
+| `dataset.images` | none | `{"count": 1, "width": 512, "height": 512}`: each user message gets `count` (1–8) generated PNG images (16–2048 px) for a vision model. Input token numbers then come only from the server `usage`. |
 | `seed` | none (new seed for each run) | Random seed for the prompts. To send the same prompts again, copy `resolved.seed` of a run here. |
 
 ## Run file
@@ -301,6 +305,8 @@ The run file is JSON. These are the fields that you need:
 | `stages[].out_tok_per_s` | Output tokens per second |
 | `stages[].ttft`, `stages[].tpot`, `stages[].e2e` | Objects with `mean`, `min`, `max`, `p50`, `p90`, `p95`, `p99`. Unit: ms. These are `null` if all requests failed. In `rate` mode, TTFT and E2E start at the scheduled send time. Thus they include the wait in `stages[].client_queue`. |
 | `stages[].goodput_pct` | Percentage of requests in the SLO |
+| `stages[].by_model` | Only with `models`: one object for each model: `model`, `requests`, `ok`, `errors`, `ttft`, `tpot` |
+| `stages[].tool_call_pct` | Only with `tools`: percentage of successful requests whose answer had `tool_calls` |
 | `stages[].error_samples` | The most frequent error texts with their counts |
 
 ## Compare two runs

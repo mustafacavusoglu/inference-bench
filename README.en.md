@@ -336,6 +336,23 @@ For endpoints behind an API gateway, with tenant routing, a non-Bearer auth head
 
 `ignore_eos` + `min_tokens` fix the output length. If the endpoint rejects them, they are disabled automatically with a warning.
 
+**Request workload (sampling, LoRA mix, tool calling, images)**
+
+```json
+{
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}, "temperature": 0, "top_p": 0.9, "seed": 1},
+  "models": [{"name": "base", "weight": 3}, {"name": "sql-lora", "weight": 1}],
+  "tools": [ ...OpenAI tools array, see tools.example.json... ], "tool_choice": "auto",
+  "dataset": {"images": {"count": 1, "width": 512, "height": 512}}
+}
+```
+
+- `extra_body` (object, ≤ 16 KB) is merged into every chat request, also the calibration requests: Qwen3 thinking control, sampling parameters, any vLLM extra field. ibench owns `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `min_tokens`, `ignore_eos`; these keys are a validation error. The report shows it under "Test ayarları".
+- `models` replaces `model` (both together are an error): every request picks a model by weight (missing/0 = 1), with a picker seeded by the run seed. At start ibench warns for every name that `/v1/models` does not list (vLLM lists loaded LoRA adapters there; check `--enable-lora` / `--lora-modules`). Each stage gets `by_model[]`: `model`, `requests`, `ok`, `errors`, `ttft`, `tpot`; the report has a small table per model. In a multi-target config a target may set `models`; a target's `model` or `models` replaces the shared one.
+- `tools` (JSON array, ≤ 64 KB) and `tool_choice` are sent with every request. `stages[].tool_call_pct` is the share of successful requests whose answer streamed `tool_calls`. Tool-call deltas count as answer tokens, so TTFT is the time to the first content *or* tool-call token. Ready example: `tools.example.json`.
+- `dataset.images` (`count` 1–8, `width`/`height` 16–2048 px, default 512) turns every user message into content parts: the text, then `count` generated PNG data URLs (a grid of random colour blocks from the run seed, different for every request). Calibration (tokens/word) is text only, so the input token numbers of image requests come only from the server's `usage`; `input_tokens` sets the text part only.
+- `ibench mock -lora sql-lora` lists extra model ids; the mock answers with `tool_calls` when `tools` are present and accepts image parts.
+
 ## Metrics and how they are measured
 
 **Client side (per level)**
@@ -727,6 +744,7 @@ All are demo data from `ibench mock`.
 - `mock.go`: fake vLLM server
 - `multi.go`: multi-target runs (`targets`), `multi.example.json`: example config
 - `search.go`: SLO-driven capacity search (`load.search`), `search.example.json`: example config
+- `workload.go`: request workload options (`extra_body`, `models` mix, `tools`, `dataset.images`), `tools.example.json`: example tools array
 - `sweep.go`: server parameter sweep (`ibench sweep`), `sweep.example.json`: example config
 - `sweep_openshift.go`: sweep runtime `openshift` (patch + rollout + restore through the Kubernetes API)
 - `discovery.go`: model discovery for "Kümeden seç" (`/api/discover`)

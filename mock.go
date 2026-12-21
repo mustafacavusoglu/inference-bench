@@ -4,8 +4,10 @@ package main
 // a scheduler queue (max_num_seqs / KV cache) and vLLM-style /metrics.
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,7 +16,8 @@ import (
 
 type mockServer struct {
 	model  string
-	speed  float64 // >1 = slower GPU
+	loras  []string // extra model ids in /v1/models (LoRA adapters); requests to them are 25% slower
+	speed  float64  // >1 = slower GPU
 	maxSeq int
 	kvCap  int
 
@@ -23,10 +26,12 @@ type mockServer struct {
 	running, waiting int
 	kv               int
 	hist             map[string][2]float64 // name -> sum, count
+	byModel          map[string]int        // requests per "model" field
+	lastBody         []byte                // the last chat request body, for tests
 }
 
 func newMock(model string, speed float64) *mockServer {
-	m := &mockServer{model: model, speed: speed, maxSeq: 32, kvCap: 60_000, hist: map[string][2]float64{}}
+	m := &mockServer{model: model, speed: speed, maxSeq: 32, kvCap: 60_000, hist: map[string][2]float64{}, byModel: map[string]int{}}
 	m.cond = sync.NewCond(&m.mu)
 	return m
 }
@@ -39,7 +44,11 @@ func (m *mockServer) observe(name string, d time.Duration) {
 func (m *mockServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"id": m.model, "max_model_len": 8192}}})
+		data := []any{map[string]any{"id": m.model, "max_model_len": 8192}}
+		for _, l := range m.loras {
+			data = append(data, map[string]any{"id": l, "parent": m.model})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": data})
 	})
 	mux.HandleFunc("POST /v1/chat/completions", m.chat)
 	mux.HandleFunc("GET /metrics", m.metrics)
@@ -49,23 +58,57 @@ func (m *mockServer) handler() http.Handler {
 
 func (m *mockServer) chat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Messages  []struct{ Content string } `json:"messages"`
-		MaxTokens int                        `json:"max_tokens"`
-		IgnoreEOS bool                       `json:"ignore_eos"`
+		Model      string                              `json:"model"`
+		Messages   []struct{ Content json.RawMessage } `json:"messages"`
+		MaxTokens  int                                 `json:"max_tokens"`
+		IgnoreEOS  bool                                `json:"ignore_eos"`
+		Tools      json.RawMessage                     `json:"tools"`
+		ToolChoice json.RawMessage                     `json:"tool_choice"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.MaxTokens < 1 {
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+	if err := json.Unmarshal(raw, &body); err != nil || body.MaxTokens < 1 {
 		http.Error(w, `{"error":"bad request"}`, 400)
 		return
 	}
-	words := 0
+	words, images := 0, 0
 	for _, msg := range body.Messages {
-		words += len(strings.Fields(msg.Content))
+		var text string
+		var parts []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			ImageURL struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+		}
+		switch {
+		case json.Unmarshal(msg.Content, &text) == nil:
+			words += len(strings.Fields(text))
+		case json.Unmarshal(msg.Content, &parts) == nil:
+			for _, p := range parts {
+				words += len(strings.Fields(p.Text))
+				if p.Type == "image_url" && strings.HasPrefix(p.ImageURL.URL, "data:image/") {
+					images++
+				}
+			}
+		default:
+			http.Error(w, `{"error":"bad content"}`, 400)
+			return
+		}
 	}
-	pTok := int(float64(words)*1.3) + 10
+	pTok := int(float64(words)*1.3) + 10 + 256*images // ~256 vision tokens per image
 	n := body.MaxTokens
 	if !body.IgnoreEOS {
 		n = max(1, n/2)
 	}
+	speed := m.speed
+	if body.Model != m.model && body.Model != "" {
+		speed *= 1.25 // a LoRA adapter costs a little extra
+	}
+	tools := len(body.Tools) > 0 && string(body.Tools) != "null" && string(body.ToolChoice) != `"none"`
+	m.mu.Lock()
+	m.byModel[body.Model]++
+	m.lastBody = raw
+	m.mu.Unlock()
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 
@@ -91,7 +134,7 @@ func (m *mockServer) chat(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		f := 1 + float64(m.running)/8
 		m.mu.Unlock()
-		return time.Duration(m.speed * base * f * float64(time.Second))
+		return time.Duration(speed * base * f * float64(time.Second))
 	}
 	time.Sleep(step(0.00005 * float64(pTok))) // prefill
 	tp := time.Now()
@@ -102,7 +145,14 @@ func (m *mockServer) chat(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		fmt.Fprintf(w, `data: {"id":"chatcmpl-mock","object":"chat.completion.chunk","model":%q,"choices":[{"index":0,"delta":{"content":"tok "},"finish_reason":null}]}`+"\n\n", m.model)
+		delta := `{"content":"tok "}`
+		switch {
+		case tools && i == 0:
+			delta = `{"tool_calls":[{"index":0,"id":"call_mock","type":"function","function":{"name":"mock_tool","arguments":""}}]}`
+		case tools:
+			delta = `{"tool_calls":[{"index":0,"function":{"arguments":"x"}}]}`
+		}
+		fmt.Fprintf(w, `data: {"id":"chatcmpl-mock","object":"chat.completion.chunk","model":%q,"choices":[{"index":0,"delta":%s,"finish_reason":null}]}`+"\n\n", cmp.Or(body.Model, m.model), delta)
 		if flusher != nil {
 			flusher.Flush()
 		}

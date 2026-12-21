@@ -62,7 +62,7 @@ const usage = `ibench — Inference Bench
   ibench report -csv run.json [run2.json ...] [-o x.csv]  one CSV row per run x level (with -f: the metrics of report.json too)
   ibench compare base.json new.json [-max-drop 10]        regression gate: exit 3 if SLO capacity or tok/s at SLO fell > N %
   ibench report -metrics                                  list the metric names for report.json
-  ibench mock   [-addr :8000] [-model mock-model] [-speed 1]   fake vLLM server for demos/tests
+  ibench mock   [-addr :8000] [-model mock-model] [-speed 1] [-lora a,b]   fake vLLM server for demos/tests
   ibench version                                          (also -v, --version)
   ibench help                                             (also -h, --help)
 
@@ -123,9 +123,14 @@ func main() {
 		addr := fs.String("addr", ":8000", "listen address")
 		model := fs.String("model", "mock-model", "model id")
 		speed := fs.Float64("speed", 1, "slowdown factor (>1 = slower GPU)")
+		lora := fs.String("lora", "", "comma-separated extra model ids (LoRA adapters) for /v1/models")
 		fs.Parse(os.Args[2:])
 		log.Printf("ibench mock %q on %s (speed %g)", *model, *addr, *speed)
-		log.Fatal(http.ListenAndServe(*addr, newMock(*model, *speed).handler()))
+		m := newMock(*model, *speed)
+		if *lora != "" {
+			m.loras = strings.Split(*lora, ",")
+		}
+		log.Fatal(http.ListenAndServe(*addr, m.handler()))
 	case "version", "-v", "--version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
