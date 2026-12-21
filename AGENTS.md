@@ -46,7 +46,7 @@ cd inference-bench
 ./bin/ibench version
 ```
 
-The last command prints the version, for example `0.3.0`.
+The last command prints the version, for example `0.4.0`.
 `bin/ibench` is a shell script. It reads `uname -m` and starts `bin/ibench-linux-amd64` or `bin/ibench-linux-arm64`.
 Both binaries are static Linux binaries. They need no Go, no Python and no packages.
 
@@ -310,7 +310,7 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `extra_body` | none | Object merged into every chat request, for example `{"chat_template_kwargs": {"enable_thinking": false}, "temperature": 0}`. At most 16 KB. The keys `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `min_tokens`, `ignore_eos` are an error. |
 | `models` | none | Model / LoRA mix instead of `model` (not both): `[{"name": "base", "weight": 3}, {"name": "sql-lora", "weight": 1}]`. Weight missing or 0 = 1. Each request picks a model by weight. A name that `/v1/models` does not list gives a warning. Ask the user for the names. |
 | `tools`, `tool_choice` | none | OpenAI tools array (at most 64 KB) and tool choice, sent with every request. Example: `tools.example.json`. |
-| `dataset.images` | none | `{"count": 1, "width": 512, "height": 512}`: each user message gets `count` (1–8) generated PNG images (16–2048 px) for a vision model. Input token numbers then come only from the server `usage`. |
+| `dataset.images` | none | `{"count": 1, "width": 512, "height": 512}`: each user message gets `count` (1–8) generated PNG images (16–2048 px, at most 4,194,304 pixels per request in total) for a vision model. Input token numbers then come only from the server `usage`. |
 | `seed` | none (new seed for each run) | Random seed for the prompts. To send the same prompts again, copy `resolved.seed` of a run here. |
 
 ## Run file

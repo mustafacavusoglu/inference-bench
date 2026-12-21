@@ -16,6 +16,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math/rand"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -54,7 +55,11 @@ const (
 )
 
 // reservedBody are the request fields ibench itself sets; extra_body may not override them.
-var reservedBody = []string{"model", "messages", "stream", "stream_options", "max_tokens", "min_tokens", "ignore_eos"}
+// n / best_of would make the server generate several answers per request, max_completion_tokens overrides max_tokens.
+var reservedBody = []string{"model", "messages", "stream", "stream_options", "max_tokens", "min_tokens", "ignore_eos", "n", "best_of", "max_completion_tokens"}
+
+// secretKey: extra_body is stored in the run file and shown in the report, so no credentials there.
+var secretKey = regexp.MustCompile(`(?i)(^|_)(api_?key|token|secret|password|authorization)$`)
 
 func validateWorkload(c Config) error {
 	var bad []string
@@ -89,13 +94,18 @@ func validateWorkload(c Config) error {
 			seen[m.Name] = true
 		}
 	}
+	for k := range c.ExtraBody {
+		if secretKey.MatchString(k) {
+			return fmt.Errorf("extra_body.%s: gizli bilgi extra_body'ye yazılmaz (run dosyasında ve raporda görünür); endpoint.api_key veya endpoint.headers kullanın", k)
+		}
+	}
 	if len(c.Tools) > 0 {
-		var arr []json.RawMessage
+		var arr []map[string]any
 		if len(c.Tools) > maxTools {
 			return fmt.Errorf("tools en fazla %d KB olmalı", maxTools>>10)
 		}
 		if json.Unmarshal(c.Tools, &arr) != nil || len(arr) == 0 {
-			return errors.New("tools boş olmayan bir JSON dizisi olmalı (OpenAI tools biçimi)")
+			return errors.New("tools boş olmayan, nesnelerden oluşan bir JSON dizisi olmalı (OpenAI tools biçimi)")
 		}
 	}
 	if len(c.ToolChoice) > 0 && (len(c.Tools) == 0 || len(c.ToolChoice) > maxToolChoice) {
@@ -109,6 +119,11 @@ func validateWorkload(c Config) error {
 			if v != 0 && (v < 16 || v > maxImageSide) {
 				return fmt.Errorf("dataset.images width/height 16-%d piksel olmalı", maxImageSide)
 			}
+		}
+		// ponytail: every request gets new images (a reused image would hit vLLM's multimodal cache); encoding
+		// costs ~6 ms per megapixel, so cap the pixels per request instead of pooling images.
+		if px := im.Count * cmp.Or(im.Width, 512) * cmp.Or(im.Height, 512); px > 4<<20 {
+			return errors.New("dataset.images: istek başına toplam piksel (count × width × height) en fazla 4 194 304 olabilir (ör. 4 × 1024², 1 × 2048²)")
 		}
 	}
 	return nil

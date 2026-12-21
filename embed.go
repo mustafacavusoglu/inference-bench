@@ -93,6 +93,8 @@ func (c Config) validateAPI() error {
 		return errors.New("dataset.batch_size 1-4096 olmalı")
 	case d.Documents < 1 || d.Documents > 4096:
 		return errors.New("dataset.documents 1-4096 olmalı")
+	case max(d.BatchSize, d.Documents)*d.InputTokens > 1<<20:
+		return errors.New("istek başına toplam giriş (batch_size veya documents × input_tokens) en fazla 1 048 576 token olabilir")
 	case c.SLO.E2Ems <= 0:
 		return errors.New("slo.e2e_ms pozitif olmalı")
 	}
@@ -171,9 +173,14 @@ func (rn *Runner) sendItems(ctx context.Context, rq Req, arrival time.Time) (r R
 		r.Err = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, eb)
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
+	// an embedding of 4096 floats is ~80 KB as JSON text; more than 128 KB per item is not a real answer
+	limit := int64(1<<20) + int64(max(rn.cfg.Dataset.BatchSize, rn.cfg.Dataset.Documents, 1))*(128<<10)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	r.Last = time.Now()
 	r.First = r.Last
+	if err == nil && int64(len(raw)) > limit {
+		err = fmt.Errorf("yanıt çok büyük (> %d MB)", limit>>20)
+	}
 	if err != nil {
 		r.Err = shortErr(err)
 		return
@@ -260,7 +267,7 @@ func (rn *Runner) calibrateItems(ctx context.Context) error {
 	r2 := rn.sendItems(ctx, mk(600), time.Time{})
 	cal := &Calibration{TokensPerWord: 1.3}
 	if r1.In > 0 && r2.OK && r2.In > r1.In {
-		a := float64(r2.In-r1.In) / 500
+		a := min(max(float64(r2.In-r1.In)/500, 0.2), 5) // a server's usage cannot make a word 0.002 tokens
 		cal = &Calibration{TokensPerWord: round(a, 3), OverheadTokens: math.Round(float64(r1.In) - 100*a)}
 	} else {
 		rn.warn("Endpoint usage bilgisi döndürmüyor; token sayıları yaklaşık")

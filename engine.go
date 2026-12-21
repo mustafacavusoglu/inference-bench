@@ -560,7 +560,8 @@ func newClient(ep Endpoint, maxConns int, timeout time.Duration) *http.Client {
 		// HTTP/1.1 only: one stream per connection, like real independent clients.
 		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
 	}
-	return &http.Client{Transport: tr, Timeout: timeout}
+	// No redirects: Go drops Authorization on a cross-host redirect but forwards custom headers (X-Api-Key...).
+	return &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 var ec2Metadata6 = netip.MustParseAddr("fd00:ec2::254")
@@ -1312,11 +1313,15 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 				r.FirstOut = now
 			}
 			r.SawReasoning = r.SawReasoning || thinking
-			if rq.Turn > 0 {
+			if rq.Turn > 0 && text.Len() < 8*rq.MaxTokens+4096 { // the history sent back next turn stays bounded
 				text.WriteString(d.Content)
 			}
 			r.Last = now
 			chunks++
+			if chunks > 4*rq.MaxTokens+64 { // a server that ignores max_tokens would grow ITL and memory without end
+				r.Err = fmt.Sprintf("sunucu max_tokens (%d) değerinden çok daha fazla parça gönderdi", rq.MaxTokens)
+				return
+			}
 			rn.streamed.Add(1)
 		}
 	}
@@ -1704,7 +1709,7 @@ func (rn *Runner) calibrate(ctx context.Context) error {
 	r2 := rn.send(ctx, mk(600, 1), false, time.Time{})
 	cal := &Calibration{TokensPerWord: 1.3}
 	if r1.In > 0 && r2.OK && r2.In > r1.In {
-		a := float64(r2.In-r1.In) / 500
+		a := min(max(float64(r2.In-r1.In)/500, 0.2), 5) // a server's usage cannot make a word 0.002 tokens
 		cal = &Calibration{TokensPerWord: round(a, 3), OverheadTokens: math.Round(float64(r1.In) - 100*a)}
 	} else {
 		rn.warn("Endpoint usage bilgisi döndürmüyor; token sayıları yaklaşık")

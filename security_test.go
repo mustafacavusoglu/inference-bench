@@ -293,3 +293,45 @@ func TestURLSecretsAndParallelCap(t *testing.T) {
 		t.Error("2×2048 in parallel is allowed:", err)
 	}
 }
+
+func TestWorkloadLimits(t *testing.T) {
+	base := `{"endpoint":{"type":"url","url":"http://h:8000"},%s}`
+	for _, c := range []string{
+		`"extra_body":{"api_key":"x"}`, `"extra_body":{"Authorization":"x"}`, `"extra_body":{"n":64}`, `"extra_body":{"max_completion_tokens":9}`,
+		`"tools":[1,2]`,
+		`"dataset":{"images":{"count":8,"width":2048,"height":2048}}`,
+		`"api":"embeddings","dataset":{"batch_size":4096,"input_tokens":1000}`,
+	} {
+		if _, err := parseConfig([]byte(strings.Replace(base, "%s", c, 1))); err == nil {
+			t.Error("must refuse:", c)
+		}
+	}
+	for _, c := range []string{`"extra_body":{"skip_special_tokens":false,"seed":1}`, `"dataset":{"images":{"count":1,"width":2048,"height":2048}}`} {
+		if _, err := parseConfig([]byte(strings.Replace(base, "%s", c, 1))); err != nil {
+			t.Error("must accept:", c, err)
+		}
+	}
+}
+
+// A server that ignores max_tokens must not grow the result (ITL, history) without end.
+func TestRunawayStreamStops(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 10_000; i++ {
+			if _, err := w.Write([]byte(`data: {"choices":[{"delta":{"content":"x "}}]}` + "\n\n")); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	cfg, err := parseConfig([]byte(`{"endpoint":{"type":"url","url":"` + srv.URL + `"},"model":"m"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn := NewRunner("t", cfg, t.TempDir(), func(*Run) {})
+	rn.client = newClient(cfg.Endpoint, 4, 10*time.Second)
+	rn.root = srv.URL
+	r := rn.send(context.Background(), Req{Messages: []Message{{"user", "hi"}}, MaxTokens: 10}, false, time.Time{})
+	if r.OK || !strings.Contains(r.Err, "max_tokens") || len(r.ITL) > 200 {
+		t.Fatalf("ok=%v err=%q itl=%d", r.OK, r.Err, len(r.ITL))
+	}
+}

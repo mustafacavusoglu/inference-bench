@@ -456,12 +456,13 @@ function turnTable(run) {
 // input-length sweep: one point per run at its input length; where capacity and tok/s fall off, the KV cache is full
 function sweepChart(runs) {
   const rs = [...runs].sort((a, b) => a.config.dataset.input_tokens - b.config.dataset.input_tokens), x = rs.map(r => r.config.dataset.input_tokens);
-  const rec = rs.map(recommend), low = rs.map(r => stages(r)[0]);
+  const rec = rs.map(recommend), low = rs.map(r => stages(r)[0]), it = itemsRun(rs[0]);
+  const thr = s => s ? (it ? s.items_per_s : s.out_tok_per_s) : 0, lat = s => s ? g(s, it ? "e2e" : "ttft", "p95") : null, L = it ? "E2E" : "TTFT";
   const tr = [line(x, rec.map(s => s ? s.level : 0), `SLO kapasitesi (${unit(rs[0])})`, C[0]),
-    {...line(x, rec.map(s => s ? s.out_tok_per_s : 0), "SLO'da çıkış tok/s", C[1]), yaxis: "y2"},
-    {...line(x, low.map(s => s ? s.ttft.p95 : null), "TTFT p95, en düşük yük (ms)", C[2]), yaxis: "y3"},
-    {...line(x, rec.map(s => s ? s.ttft.p95 : null), "TTFT p95, SLO noktası (ms)", C[2], "dot"), yaxis: "y3"}];
-  return chart("Giriş uzunluğu ↔ SLO kapasitesi / tok/s / TTFT p95", tr, {grid: {rows: 3, columns: 1, pattern: "coupled", roworder: "top to bottom"},
+    {...line(x, rec.map(thr), it ? `SLO'da ${itemName(rs[0])}/s` : "SLO'da çıkış tok/s", C[1]), yaxis: "y2"},
+    {...line(x, low.map(lat), `${L} p95, en düşük yük (ms)`, C[2]), yaxis: "y3"},
+    {...line(x, rec.map(lat), `${L} p95, SLO noktası (ms)`, C[2], "dot"), yaxis: "y3"}];
+  return chart(`Giriş uzunluğu ↔ SLO kapasitesi / ${it ? "öğe/s" : "tok/s"} / ${L} p95`, tr, {grid: {rows: 3, columns: 1, pattern: "coupled", roworder: "top to bottom"},
     xaxis: {title: {text: "Giriş token"}}, yaxis: {title: {text: "kapasite"}}, yaxis2: {title: {text: "tok/s"}}, yaxis3: {title: {text: "ms"}}},
     {height: 560, xlog: x, wide: true});
 }
