@@ -397,6 +397,18 @@ Arayüzde endpoint tipi `Service`, name `ibench-mock`, namespace `inference-benc
 - Arayüzde "GPU seçici" alanına örneğin `exported_namespace="my-models"` veya `Hostname="gpu-node-1"` yaz.
 - DCGM 15-30 saniyede bir scrape edilir. Her seviyeyi en az 60 saniye sürecek şekilde ayarla, yoksa GPU grafiği boş veya gürültülü çıkar.
 - Uygulama `thanos-querier.openshift-monitoring.svc:9091`'e ServiceAccount token'ı ile gider; `cluster-monitoring-view` yetkisi `rbac.yaml`'da bağlıdır.
+- ServiceAccount token'ı yalnızca bu yerleşik Thanos adresine gönderilir. Özel bir `prometheus.url`'e token gitmez; `ibench run` için `IBENCH_PROM_TOKEN` ver (run dosyasına yazılmaz).
+
+### Erişim kontrolü
+
+| Ortam değişkeni (`ibench serve`) | Etkisi |
+|---|---|
+| `IBENCH_BEHIND_PROXY=1` | `deployment.yaml`'da ayarlı. Testin sahibi `X-Forwarded-User` header'ından (oauth-proxy `--pass-user-headers`) alınır ve geçmiş listesinde görünür. Testi yalnızca sahibi veya `IBENCH_ADMINS` içindeki bir kullanıcı durdurabilir/silebilir. Sahibi olmayan testi (lokal kullanım) herkes değiştirebilir. Bu yalnızca Service ve NetworkPolicy sadece proxy portunu (8443) açtığı için güvenlidir; 8080'i dışarı açma. |
+| `IBENCH_ADMINS=a,b` | Her testi durdurup silebilen kullanıcılar. |
+| `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoint'leri yalnızca bu namespace'lerde (arayüz ve API). Boş = her namespace (eski davranış). Düz `url` sınırlanmaz. |
+| `IBENCH_TOKEN=...` | OpenShift dışında: her `/api` isteği `Authorization: Bearer <token>` ister. Tarayıcıda bir kez `/?token=<token>` aç (veya arayüz sorunca gir); cookie'de saklanır. |
+
+`serve`, loopback dışı bir adreste `IBENCH_TOKEN` ve `IBENCH_BEHIND_PROXY` olmadan dinlerse uyarı yazar. Bağlantı-yerel adreslere (bulut metadata `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`) istek `serve` ve `run` için her zaman reddedilir.
 
 ### 9. Arayüzsüz çalıştırma (Job, isteğe bağlı)
 

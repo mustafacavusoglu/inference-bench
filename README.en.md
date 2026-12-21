@@ -412,6 +412,18 @@ In the UI choose endpoint type `Service`, name `ibench-mock`, namespace `inferen
 - In the UI, fill the "GPU selector" field, for example `exported_namespace="my-models"` or `Hostname="gpu-node-1"`.
 - DCGM is scraped every 15-30 s. Make each level last at least 60 s, otherwise the GPU chart will be empty or noisy.
 - The app queries `thanos-querier.openshift-monitoring.svc:9091` with the ServiceAccount token; the `cluster-monitoring-view` binding is in `rbac.yaml`.
+- The ServiceAccount token is sent only to that built-in Thanos address. A custom `prometheus.url` gets no token; for `ibench run` set `IBENCH_PROM_TOKEN` (never written to the run file).
+
+### Access control
+
+| Env (`ibench serve`) | Effect |
+|---|---|
+| `IBENCH_BEHIND_PROXY=1` | Set in `deployment.yaml`. The run owner is taken from `X-Forwarded-User` (oauth-proxy `--pass-user-headers`) and shown in the history list. Only the owner, or a user in `IBENCH_ADMINS`, can stop or delete the run. A run without owner (local use) can be changed by anyone. Safe only because the Service and the NetworkPolicy expose the proxy port 8443 alone; do not expose 8080. |
+| `IBENCH_ADMINS=a,b` | Users who can stop/delete any run. |
+| `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoints only in these namespaces (UI and API). Empty = any namespace (old behaviour). A plain `url` is not limited. |
+| `IBENCH_TOKEN=...` | Outside OpenShift: every `/api` request needs `Authorization: Bearer <token>`. In the browser, open `/?token=<token>` once (or enter it when the UI asks); it is kept in a cookie. |
+
+`serve` prints a warning when it listens on a non-loopback address with neither `IBENCH_TOKEN` nor `IBENCH_BEHIND_PROXY`. Requests to link-local addresses (cloud metadata `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`) are always refused, in `serve` and in `run`.
 
 ### 9. Headless run as a Job (optional)
 

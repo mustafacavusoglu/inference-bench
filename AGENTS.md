@@ -209,6 +209,7 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `endpoint.headers` | none | Extra HTTP headers, `{"Name": "value"}`. `${VAR}` is read from the environment. |
 | `endpoint.metrics_url` | `<endpoint>/metrics` | vLLM metrics URL |
 | `prometheus.enabled` | `true` | GPU data from the cluster Prometheus (DCGM). If not available, the result is a warning. |
+| `prometheus.url` | in-cluster Thanos | Only the in-cluster Thanos gets the service account token. For a different URL, put its bearer token in the `IBENCH_PROM_TOKEN` environment variable. |
 | `local_gpu` | `true` | GPU data from `nvidia-smi` on the machine that runs `ibench`. If not available, the result is a warning. |
 
 ## Run file
@@ -279,6 +280,9 @@ Most messages are Turkish. Find the message text in this table.
 | `read-only file system` | The output directory is not writable | Write to `/tmp` |
 | `uyarı: GPU telemetrisi` | Warning only. No GPU data is available. | Continue. The latency and throughput numbers are valid. |
 | `uyarı: vLLM /metrics okunamadı` | Warning only. No server metrics are available. | Continue. The report has no queue, prefill and KV cache data. |
+| `metadata adresine istek engellendi` | The address is link-local (for example `169.254.169.254`). `ibench` refuses these addresses. | Use the address of the model server |
+| `namespace ... izinli değil` | `serve` only: the namespace is not in `IBENCH_NAMESPACES` | Use a namespace from the list, or ask the administrator |
+| `Yetkisiz: IBENCH_TOKEN gerekli` | `serve` only: the API needs the token | Send `Authorization: Bearer <token>`, or open `/?token=<token>` once in the browser |
 | `max_model_len` in a warning | Input tokens + output tokens are more than the model limit | Decrease `dataset.input_tokens` or `dataset.output_tokens` |
 
 If a message is not in this table, show the full message to the user. Do not guess the cause.
@@ -298,7 +302,7 @@ Stop the mock server after the test.
 
 | Command | What it does |
 |---|---|
-| `./bin/ibench serve -addr :8080 -data /tmp/ibench-data` | Web interface with a form, live progress, run history and reports |
+| `./bin/ibench serve -addr :8080 -data /tmp/ibench-data` | Web interface with a form, live progress, run history and reports. Environment: `IBENCH_TOKEN` (the API needs this bearer token), `IBENCH_NAMESPACES` (allowed namespaces for `service`/`route`/`pod`; empty = all), `IBENCH_BEHIND_PROXY=1` (behind oauth-proxy: the run owner comes from `X-Forwarded-User`; only the owner or a user in `IBENCH_ADMINS` can stop or delete the run). |
 | `./bin/ibench report run.json > report.html` | Makes the report again from a run file. `-o report.html` writes a file instead of stdout. |
 | `./bin/ibench report -f report.json > report.html` | Makes a custom report. See [Custom report](#custom-report). |
 | `./bin/ibench report -metrics` | Lists the metric names for `report.json` |

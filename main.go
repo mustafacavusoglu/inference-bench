@@ -58,6 +58,8 @@ const usage = `ibench — Inference Bench
   ibench help                                             (also -h, --help)
 
 API key for "run": "endpoint.api_key" in the config or IBENCH_API_KEY env.
+Bearer token for a custom "prometheus.url" in "run": IBENCH_PROM_TOKEN env.
+"serve" env: IBENCH_TOKEN (API needs this bearer token), IBENCH_NAMESPACES, IBENCH_BEHIND_PROXY, IBENCH_ADMINS.
 Extra headers for "run": "endpoint.headers": {"X-Name": "value"}; ${VAR} in a value is read from the env.
 `
 
@@ -77,6 +79,9 @@ func main() {
 			log.Fatal(err)
 		}
 		log.Printf("ibench %s serving on %s (data: %s)", version, *addr, *dir)
+		if exposedWithoutAuth(*addr) {
+			log.Printf("UYARI: %s her ağ arayüzünden erişilebilir ve kimlik doğrulama yok. IBENCH_TOKEN ayarlayın veya -addr 127.0.0.1:8080 kullanın.", *addr)
+		}
 		srv := &http.Server{Addr: *addr, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 		log.Fatal(srv.ListenAndServe())
 	case "run":
@@ -218,6 +223,7 @@ func runCLI(cfgPath, out, html string) int {
 	if cfg.Endpoint.APIKey == "" {
 		cfg.Endpoint.APIKey = os.Getenv("IBENCH_API_KEY")
 	}
+	cfg.Prometheus.Token = os.Getenv("IBENCH_PROM_TOKEN") // only for a custom prometheus.url
 	if err := expandHeaderEnv(cfg.Endpoint.Headers); err != nil {
 		log.Print(err)
 		return 2

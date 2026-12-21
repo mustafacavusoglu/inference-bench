@@ -26,6 +26,10 @@ spec:
             - containerPort: 8080
           env:
             - {name: DATA_DIR, value: /data}
+            # trust X-Forwarded-User from oauth-proxy (run owner); safe only because Service/NetworkPolicy expose 8443 alone
+            - {name: IBENCH_BEHIND_PROXY, value: "1"}
+            # - {name: IBENCH_ADMINS, value: "admin1,admin2"}        # may stop/delete any run
+            # - {name: IBENCH_NAMESPACES, value: "models-a,models-b"} # service/route/pod only in these namespaces
           resources:
             # No CPU limit on purpose: a CFS quota (limits.cpu) throttles the Go client at high concurrency,
             # and that throttling shows up as extra TTFT/TPOT jitter in a latency tool. The request keeps
@@ -48,6 +52,7 @@ spec:
             - --https-address=:8443
             - --http-address=
             - --upstream=http://localhost:8080
+            - --pass-user-headers=true   # X-Forwarded-User = login, overwrites a client-sent value
             - --openshift-service-account=inference-bench
             # only users who can get pods in this namespace
             - --openshift-sar={"namespace":"inference-bench","resource":"pods","verb":"get"}

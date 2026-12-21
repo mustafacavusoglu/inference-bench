@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The pod's ServiceAccount token must reach only the built-in Thanos, never a user-chosen prometheus.url.
+func TestPromTokenNotSentToCustomURL(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "token"), []byte("SA-SECRET"), 0o600)
+	old := saDir
+	saDir = dir
+	defer func() { saDir = old }()
+
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization")
+		w.Write([]byte(`{"data":{"result":[{"value":[1,"2"]}]}}`))
+	}))
+	defer srv.Close()
+
+	for _, tok := range []string{"", "EXPLICIT"} {
+		cfg, _ := parseConfig([]byte(`{"endpoint":{"type":"url","url":"http://x"},"prometheus":{"url":"` + srv.URL + `"}}`))
+		cfg.Prometheus.Token = tok
+		rn := NewRunner("t", cfg, dir, func(*Run) {})
+		rn.run.Resolved = &Resolved{}
+		if reason := rn.setupPrometheus(context.Background()); reason != "" {
+			t.Fatal(reason)
+		}
+		want := ""
+		if tok != "" {
+			want = "Bearer " + tok
+		}
+		if got != want {
+			t.Errorf("token %q: Authorization = %q, want %q", tok, got, want)
+		}
+		if b := string(rn.run.JSON()); strings.Contains(b, "SA-SECRET") || strings.Contains(b, "EXPLICIT") {
+			t.Error("token in run JSON")
+		}
+	}
+}
+
+func TestMetadataAddressBlocked(t *testing.T) {
+	for _, u := range []string{"http://169.254.169.254/latest/meta-data/", "http://[fd00:ec2::254]/", "http://[fe80::1]/"} {
+		_, err := newClient(Endpoint{VerifyTLS: true}, 1, 2*time.Second).Get(u)
+		if err == nil || !strings.Contains(err.Error(), "metadata") {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	s, _ := newServer(t.TempDir())
+	w := do(s, "POST", "/api/resolve", `{"endpoint":{"type":"url","url":"http://169.254.169.254"}}`, nil)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "metadata") {
+		t.Errorf("resolve: %d %s", w.Code, w.Body)
+	}
+	if denyMetadata("tcp", "127.0.0.1:8000", nil) != nil {
+		t.Error("loopback must stay allowed")
+	}
+}
+
+func TestNamespaceAllowList(t *testing.T) {
+	t.Setenv("IBENCH_NAMESPACES", "models-a, models-b")
+	s, _ := newServer(t.TempDir())
+	w := do(s, "POST", "/api/resolve", `{"endpoint":{"type":"route","name":"m","namespace":"kube-system"}}`, nil)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "izinli değil") {
+		t.Errorf("resolve: %d %s", w.Code, w.Body)
+	}
+	if w := do(s, "POST", "/api/runs", `{"endpoint":{"type":"pod","name":"m","namespace":"x"}}`, nil); w.Code != 403 {
+		t.Errorf("start: %d %s", w.Code, w.Body)
+	}
+	if checkNamespace(Endpoint{Type: "service", Name: "m", Namespace: "models-b"}) != nil ||
+		checkNamespace(Endpoint{Type: "url", URL: "http://127.0.0.1:1"}) != nil {
+		t.Error("allowed namespace / url type must pass")
+	}
+	t.Setenv("IBENCH_NAMESPACES", "")
+	if checkNamespace(Endpoint{Type: "route", Name: "m", Namespace: "any"}) != nil {
+		t.Error("empty list must allow any namespace")
+	}
+}
+
+func TestOwnerCheck(t *testing.T) {
+	t.Setenv("IBENCH_BEHIND_PROXY", "1")
+	t.Setenv("IBENCH_ADMINS", "root")
+	s, _ := newServer(t.TempDir())
+	as := func(u string) http.Header { return http.Header{"X-Forwarded-User": {u}} }
+
+	// start records the owner (the run fails fast: nothing listens on port 1)
+	w := do(s, "POST", "/api/runs", `{"endpoint":{"type":"url","url":"http://127.0.0.1:1"},"prometheus":{"enabled":false},"local_gpu":false}`, as("alice"))
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	for i := 0; i < 100 && s.active().run.status() == "running"; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	id := s.active().run.ID
+	if r, _ := readRun(filepath.Join(s.runsDir(), id+".json")); r == nil || r.Owner != "alice" {
+		t.Fatalf("owner not saved: %+v", r)
+	}
+	if w := do(s, "GET", "/api/runs", "", nil); !strings.Contains(w.Body.String(), `"owner":"alice"`) {
+		t.Error("list has no owner:", w.Body)
+	}
+	if w := do(s, "DELETE", "/api/runs/"+id, "", as("bob")); w.Code != 403 {
+		t.Errorf("bob delete: %d", w.Code)
+	}
+	if w := do(s, "DELETE", "/api/runs/"+id, "", nil); w.Code != 403 {
+		t.Errorf("anonymous delete: %d", w.Code)
+	}
+	if w := do(s, "DELETE", "/api/runs/"+id, "", as("alice")); w.Code != 200 {
+		t.Errorf("alice delete: %d %s", w.Code, w.Body)
+	}
+
+	// stop: a running run owned by alice; root is an admin
+	rn := NewRunner("r1", Config{}, s.dir, func(*Run) {})
+	rn.run.Owner, rn.cancel = "alice", func() {}
+	s.current = rn
+	if w := do(s, "POST", "/api/runs/r1/stop", "", as("bob")); w.Code != 403 {
+		t.Errorf("bob stop: %d", w.Code)
+	}
+	if w := do(s, "POST", "/api/runs/r1/stop", "", as("root")); w.Code != 200 {
+		t.Errorf("admin stop: %d %s", w.Code, w.Body)
+	}
+
+	// without the proxy env the header is ignored and an ownerless run is anyone's
+	t.Setenv("IBENCH_BEHIND_PROXY", "")
+	rn.run.Owner = ""
+	if w := do(s, "POST", "/api/runs/r1/stop", "", nil); w.Code != 200 {
+		t.Errorf("ownerless stop: %d", w.Code)
+	}
+}
+
+func TestIBenchToken(t *testing.T) {
+	t.Setenv("IBENCH_TOKEN", "s3cret")
+	s, _ := newServer(t.TempDir())
+	if w := do(s, "GET", "/api/runs", "", nil); w.Code != 401 {
+		t.Errorf("no token: %d", w.Code)
+	}
+	if w := do(s, "GET", "/api/runs", "", http.Header{"Authorization": {"Bearer wrong"}}); w.Code != 401 {
+		t.Errorf("wrong token: %d", w.Code)
+	}
+	if w := do(s, "GET", "/api/runs", "", http.Header{"Authorization": {"Bearer s3cret"}}); w.Code != 200 {
+		t.Errorf("bearer: %d", w.Code)
+	}
+	for _, p := range []string{"/", "/healthz"} {
+		if w := do(s, "GET", p, "", nil); w.Code != 200 {
+			t.Errorf("%s must stay open: %d", p, w.Code)
+		}
+	}
+	// browser: /?token= sets a cookie that the API accepts
+	w := do(s, "GET", "/?token=s3cret", "", nil)
+	cookies := w.Result().Cookies()
+	if w.Code != http.StatusSeeOther || len(cookies) != 1 {
+		t.Fatalf("login: %d %v", w.Code, cookies)
+	}
+	if w := do(s, "GET", "/api/runs", "", http.Header{"Cookie": {cookies[0].String()}}); w.Code != 200 {
+		t.Errorf("cookie: %d", w.Code)
+	}
+	if w := do(s, "GET", "/?token=bad", "", nil); len(w.Result().Cookies()) != 0 {
+		t.Error("wrong token must not set a cookie")
+	}
+
+	if exposedWithoutAuth(":8080") {
+		t.Error("IBENCH_TOKEN set: no warning")
+	}
+	t.Setenv("IBENCH_TOKEN", "")
+	if !exposedWithoutAuth(":8080") || !exposedWithoutAuth("0.0.0.0:8080") || exposedWithoutAuth("127.0.0.1:8080") || exposedWithoutAuth("localhost:8080") {
+		t.Error("exposedWithoutAuth")
+	}
+}
+
+func do(s *server, method, path, body string, h http.Header) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	for k, v := range h {
+		r.Header[k] = v
+	}
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, r)
+	return w
+}
