@@ -84,6 +84,11 @@ var reportMetrics = func() map[string]metricDef {
 	add("gpu.util_max", "GPU kullanımı max", "%", 0)
 	add("gpu.mem_used_gb_max", "GPU bellek max", "GB", 1)
 	add("gpu.power_w_mean", "GPU güç ort.", "W", 0)
+	add("network_ms", "Ağ/proxy ms", "ms", 1)
+	add("client.cpu_pct_max", "İstemci CPU max", "%", 0)
+	add("client.rx_mbps_max", "İstemci alınan max", "Mbit/s", 2)
+	add("client.tx_mbps_max", "İstemci gönderilen max", "Mbit/s", 2)
+	add("client.lag_ms_p99", "İstemci zamanlayıcı gecikmesi p99", "ms", 1)
 	return m
 }()
 

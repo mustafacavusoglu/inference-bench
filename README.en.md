@@ -243,6 +243,21 @@ Queried from thanos-querier with a ServiceAccount token: utilization, memory, po
 
 When Prometheus/DCGM is not available (single machine, docker/podman, WSL, laptop), `ibench` samples `nvidia-smi` once per second on the machine it runs on and produces the same numbers: mean utilization over GPUs, summed memory and power. It is on by default (`"local_gpu": true`, or the checkbox in the UI) and is used only when Prometheus is not active. `nvidia-smi` must be on `PATH`, and `ibench` must run on the host that holds the GPU (an endpoint on another host is not measured). Memory is total used on the GPU, so other processes count too. Utilization is "a kernel was running", not saturation.
 
+**Network and client health**
+
+- Before the load starts, `ibench` measures the RTT to the endpoint with 10 small `GET /v1/models` requests on a warm connection (`resolved.network`: `rtt_ms_min`, `rtt_ms_p50`, `rtt_ms_p95`) and the TCP + TLS connect time of a fresh connection (`connect_ms`, median of 3). It is not a bandwidth test. With `HTTPS_PROXY` set, the connect time is the time to the proxy.
+- Once per second the client samples itself (`timeseries[].cpu_pct`, `rx_bps`, `tx_bps`, `lag_ms`):
+  - `cpu_pct`: CPU time of the `ibench` process (`getrusage(RUSAGE_SELF)` delta / wall time) as a percentage of the available cores (the smaller of `NumCPU` and `GOMAXPROCS`; in a CPU-limited container with Go 1.25+, `GOMAXPROCS` is the limit).
+  - `rx_bps`, `tx_bps`: wire **bits** per second received and sent, TLS overhead included. They count the bytes on the load client's sockets (a wrapped `net.Conn`, one atomic add per socket read/write). The `/metrics` scrape uses the same client and is counted too.
+  - `lag_ms`: the worst lateness of a 100 ms timer in that second. A saturated client wakes its timers late.
+- `stages[].client` has the stage maximums: `cpu_pct_max`, `rx_mbps_max`, `tx_mbps_max` (megabits per second) and `lag_ms_p99`. If the mean client CPU of a stage is at or above 85%, or `lag_ms_p99` is above 50 ms, a warning is added: "istemci doyuma ulaştı, sonuçlar istemci sınırlı olabilir", with the level. A stage shorter than one second may have no client sample (`client` is `null`).
+- `stages[].network_ms`: the part of the TTFT spent outside vLLM (network, Route/gateway, proxy) = client TTFT mean − server TTFT mean (`server.ttft_ms`, from `/metrics`), at least 0. The client mean is counted from the real send, so in rate mode the `client_queue` wait is not counted as network. `null` when the server TTFT is unknown. The server mean also includes warmup requests, the client mean does not.
+
+**Provenance**
+
+- `config.labels`: free-form labels, for example `{"gpu": "H100", "node_arch": "arm64", "quant": "fp8", "tp": "2"}`. At most 20 keys; a key is 1-40 characters of `[a-z0-9_.-]`; a value is at most 120 characters. Labels are shown in the report (config block and comparison table) and in the UI history. The UI form has a `key=value` text box for them.
+- `resolved.ibench_version`, `resolved.client` (`os`, `arch`, `cpus`, `hostname`), `resolved.server_version` (vLLM `GET /version`, when it answers) and `resolved.cache_config` (the labels of `vllm:cache_config_info`, such as `block_size`, `num_gpu_blocks`, `gpu_memory_utilization`, when present).
+
 **Timing**
 
 - Monotonic clock.
@@ -262,10 +277,11 @@ A single HTML file; plotly is embedded, so it opens air-gapped. It has a light/d
   - Cumulative TTFT and TPOT distributions: read directly what share of requests meets the SLO at each load level.
   - Input length vs TTFT: one dot per request; the slope is prefill cost, the vertical spread is queueing.
   - Throughput vs per-user speed trade-off (SLO limit marked), goodput, queue/prefill/decode breakdown.
-  - Timeline: open requests and server queue, live output tok/s per second, KV cache and GPU.
+  - Timeline: open requests and server queue, live output tok/s per second, KV cache, GPU and the CPU of `ibench` itself.
   - The comparison report adds a capacity summary (tok/s at the SLO point and at peak, one bar per run).
 - The "Gecikme ekseni: log / lineer" button switches the latency axis of the TTFT, E2E and distribution charts. Log is the default, so 60 ms at low load and 10 s under overload stay readable on one chart.
-- Per-level table, config and glossary.
+- Per-level table (with an "Ağ/proxy ms" column when the server TTFT is known), config (labels, versions, network probe) and glossary.
+- The "what does it mean" section says which share of the TTFT is spent outside vLLM. The comparison table has a labels column.
 
 ## Config example
 
@@ -274,6 +290,7 @@ For `ibench run -f config.json`. Only the important fields are shown; the rest t
 ```json
 {
   "name": "llama-3-8b-trial",
+  "labels": { "gpu": "H100", "node_arch": "amd64", "quant": "fp8", "tp": "1" },
   "endpoint": {
     "type": "service",
     "name": "llama-predictor",
@@ -566,6 +583,8 @@ All are demo data from `ibench mock`.
 - `mock.go`: fake vLLM server
 - `sweep.go`: server parameter sweep (`ibench sweep`), `sweep.example.json`: example config
 - `gpu_local.go`: local `nvidia-smi` GPU telemetry
+- `nethealth.go`: network probe and client health (CPU, bytes, timer lag)
+- `provenance.go`: labels, client info, vLLM version and cache config
 - `.github/workflows/build.yml`: test + multi-platform binary build on every push
 - `web/`: `index.html`, `report.html`, `plotly.min.js`
 - `assets/sharegpt.jsonl`: embedded ShareGPT subset

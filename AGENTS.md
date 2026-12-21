@@ -211,6 +211,7 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `prometheus.enabled` | `true` | GPU data from the cluster Prometheus (DCGM). If not available, the result is a warning. |
 | `prometheus.url` | in-cluster Thanos | Only the in-cluster Thanos gets the service account token. For a different URL, put its bearer token in the `IBENCH_PROM_TOKEN` environment variable. |
 | `local_gpu` | `true` | GPU data from `nvidia-smi` on the machine that runs `ibench`. If not available, the result is a warning. |
+| `labels` | none | Free labels for this run, for example `{"gpu": "H100", "node_arch": "arm64", "quant": "fp8", "tp": "2"}`. At most 20 keys. A key has 1 to 40 characters of `a-z 0-9 _ . -`. A value has at most 120 characters. Ask the user for the values. Do not guess them. |
 | `seed` | none (new seed for each run) | Random seed for the prompts. To send the same prompts again, copy `resolved.seed` of a run here. |
 
 ## Run file
@@ -224,6 +225,13 @@ The run file is JSON. These are the fields that you need:
 | `warnings` | List of warning texts (Turkish) |
 | `resolved.base_url`, `resolved.model` | The address and the model that `ibench` used |
 | `resolved.seed` | The random seed of the prompts |
+| `resolved.network` | `rtt_ms_min`, `rtt_ms_p50`, `rtt_ms_p95`: round trip time from `ibench` to the endpoint (10 small GET requests). `connect_ms`: TCP + TLS connect time. Absent if the endpoint did not answer the probe. |
+| `resolved.ibench_version`, `resolved.client` | Version of `ibench`. `client` has `os`, `arch`, `cpus`, `hostname` of the machine that runs `ibench`. |
+| `resolved.server_version`, `resolved.cache_config` | vLLM version (`GET /version`) and the labels of `vllm:cache_config_info` (`block_size`, `num_gpu_blocks`, `gpu_memory_utilization`, ...). Absent if the server gives none. |
+| `config.labels` | The labels of the run. The report shows them. |
+| `timeseries[]` | One point each second. `cpu_pct` (CPU of `ibench`, % of the available cores), `rx_bps` and `tx_bps` (wire bits per second), `lag_ms` (worst lateness of a 100 ms timer) describe the health of the client. |
+| `stages[].client` | `cpu_pct_max`, `rx_mbps_max`, `tx_mbps_max` (megabits per second), `lag_ms_p99`. `null` if the stage was shorter than one second. |
+| `stages[].network_ms` | Mean TTFT of the client minus mean TTFT of vLLM (`stages[].server.ttft_ms`), at least 0. This is the time outside vLLM: network, Route, gateway, proxy. `null` if the server TTFT is not known. |
 | `config.slo.ttft_ms`, `config.slo.tpot_ms` | The SLO values of this run |
 | `stages[]` | One object for each load level, in the sequence of the run |
 | `stages[].level` | Load level |
@@ -290,6 +298,8 @@ Most messages are Turkish. Find the message text in this table.
 | `akış yarıda kesildi` | The response stream stopped before its end. A proxy timeout or a pod restart can cause this. | Check the gateway timeouts and the model pod |
 | `ignore_eos uygulanmadı` | The server stopped before `output_tokens` tokens, although `ignore_eos` is on | Tell the user. Set `"ignore_eos": false` if the server does not support it. |
 | `gpu_selector boş` | Warning only. The GPU numbers are for all GPUs of the cluster. | Set `prometheus.gpu_selector`, for example `exported_namespace="my-models"` |
+| `istemci doyuma ulaştı` | Warning only. In the named load level, the CPU of `ibench` was at 85% or more, or its timers were more than 50 ms late. The result can be limited by the client, not by the model. | Tell the user. Run `ibench` on a machine with more CPU cores, or on a second machine, and measure the level again. Do not report that level as the capacity of the model. |
+| `labels` | The config has more than 20 labels, a key that is not `a-z 0-9 _ . -` (1 to 40 characters), or a value longer than 120 characters. Exit code `2`. | Fix the labels. |
 | `birden çok pod'dan` | Warning only. The vLLM metrics do not agree with the requests. The server breakdown of that level is not in the result. | Set `endpoint.metrics_url` to the metrics of one pod |
 
 If a message is not in this table, show the full message to the user. Do not guess the cause.

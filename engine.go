@@ -104,6 +104,8 @@ type Config struct {
 	LocalGPU bool `json:"local_gpu"`
 	// Seed fixes the random prompts and arrival times; 0 = a new seed per run (written to resolved.seed).
 	Seed int64 `json:"seed,omitempty"`
+	// Labels describe the setup of this run (gpu, node_arch, quant, tp, ...); shown in reports and the run list.
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // parseConfig unmarshals over defaults, so omitted fields keep sensible values.
@@ -168,6 +170,9 @@ func (c Config) validate() error {
 		return errors.New("gpu_selector süslü parantez içeremez")
 	}
 	if err := validateHeaders(c.Endpoint.Headers); err != nil {
+		return err
+	}
+	if err := validateLabels(c.Labels); err != nil {
 		return err
 	}
 	for _, v := range l.Levels {
@@ -246,6 +251,9 @@ type Stage struct {
 	TEnd          float64      `json:"t_end"`
 	Server        *ServerStats `json:"server"`
 	GPU           *GPUStats    `json:"gpu"`
+	Client        *ClientStats `json:"client"`     // load generator health during this stage
+	NetworkMs     *float64     `json:"network_ms"` // client TTFT mean - server TTFT mean (>= 0); null without server TTFT
+	sendTTFT      float64      // mean TTFT counted from the real send (not the scheduled arrival)
 }
 
 type TSPoint struct {
@@ -255,6 +263,11 @@ type TSPoint struct {
 	Waiting  *float64 `json:"waiting"`
 	KV       *float64 `json:"kv"`
 	TokS     *float64 `json:"tok_s,omitempty"` // tokens streamed to the client per second since the previous point
+	// client health since the previous point
+	CPU   *float64 `json:"cpu_pct,omitempty"` // ibench process CPU, % of the cores available to it
+	RxBps *float64 `json:"rx_bps,omitempty"`  // wire bits per second received / sent
+	TxBps *float64 `json:"tx_bps,omitempty"`
+	LagMs *float64 `json:"lag_ms,omitempty"` // worst 100 ms timer lag in the interval
 }
 
 type GPUPoint struct {
@@ -271,6 +284,12 @@ type Resolved struct {
 	MaxModelLen *int    `json:"max_model_len"`
 	GPUs        *int    `json:"gpus,omitempty"`
 	Seed        int64   `json:"seed"` // put it in config.seed to send the same prompts again
+	// provenance and network (see nethealth.go, provenance.go)
+	IbenchVersion string            `json:"ibench_version"`
+	Client        *ClientInfo       `json:"client,omitempty"`
+	Network       *NetworkProbe     `json:"network,omitempty"`
+	ServerVersion string            `json:"server_version,omitempty"`
+	CacheConfig   map[string]string `json:"cache_config,omitempty"`
 }
 
 type Calibration struct {
@@ -864,6 +883,7 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 	}
 	var outTok, inTok, nIn, good float64
 	var ttft, ttfo, tpot, itl, e2e, dec, queue []float64
+	var sendFT float64
 	for _, r := range ok {
 		outTok += float64(r.Out)
 		if r.In >= 0 {
@@ -874,6 +894,7 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 		// max_concurrency slot (client_queue), as a real user would see it. Elsewhere Arrival = Start.
 		ft, e := ms(r.First.Sub(r.Arrival)), ms(r.Last.Sub(r.Arrival))
 		ttft, e2e, dec = append(ttft, ft), append(e2e, e), append(dec, e-ft)
+		sendFT += ms(r.First.Sub(r.Start))
 		itl = append(itl, r.ITL...)
 		var tp any
 		if r.Out > 1 {
@@ -899,6 +920,7 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 		}
 	}
 	n := float64(len(ok))
+	s.sendTTFT = sendFT / n
 	s.DurationS = round(dur, 2)
 	s.ReqPerS = round(n/dur, 3)
 	s.OutTokPerS = round(winOut/dur, 1)
@@ -1028,6 +1050,8 @@ type Runner struct {
 	promURL          string
 	promToken        string
 	smi              *smiSampler
+	wire             *wireCounter // bytes on the load client's sockets
+	lag              *lagMeter
 	t0               time.Time
 	cancel           context.CancelFunc
 }
@@ -1333,6 +1357,7 @@ func (rn *Runner) telemetryLoop(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	last, lastN := time.Now(), rn.streamed.Load()
+	cs := newClientSampler(rn.wire)
 	for {
 		m := rn.scrapeNow(ctx)
 		p := TSPoint{T: round(time.Since(rn.t0).Seconds(), 1), Inflight: rn.inflight.Load(),
@@ -1344,6 +1369,9 @@ func (rn *Runner) telemetryLoop(ctx context.Context) {
 		if kv := mget(m, mean, mKV...); kv != nil {
 			p.KV = ptr(round(*kv*100, 1))
 		}
+		cpu, rx, tx := cs.sample()
+		p.CPU, p.RxBps, p.TxBps = ptr(round(cpu, 1)), ptr(round(rx, 0)), ptr(round(tx, 0))
+		p.LagMs = ptr(round(rn.lag.takeMax(), 1))
 		rn.run.update(func() { rn.run.Timeseries = append(rn.run.Timeseries, p) })
 		select {
 		case <-ctx.Done():
@@ -1678,6 +1706,9 @@ func (rn *Runner) execute(ctx context.Context) error {
 		top = int(maxOf(load.Levels))
 	}
 	rn.client = newClient(cfg.Endpoint, max(top, load.Warmup), 0)
+	rn.wire, rn.lag = &wireCounter{}, &lagMeter{}
+	tr := rn.client.Transport.(*http.Transport)
+	tr.DialContext = rn.wire.wrap(tr.DialContext)
 	models, maxLen, err := listModels(ctx, rn.client, rn.root, rn.auth)
 	if err != nil {
 		return err
@@ -1689,7 +1720,8 @@ func (rn *Runner) execute(ctx context.Context) error {
 	if rn.model == "" {
 		return errors.New("model adı yok ve /v1/models boş döndü")
 	}
-	res := &Resolved{BaseURL: rn.root, Model: rn.model, MaxModelLen: maxLen, Seed: seed}
+	res := &Resolved{BaseURL: rn.root, Model: rn.model, MaxModelLen: maxLen, Seed: seed,
+		IbenchVersion: version, Client: clientInfo(), Network: probeNetwork(ctx, rn.client, cfg.Endpoint, rn.root, rn.auth)}
 	if rn.metricsURL != "" {
 		if _, ok := rn.scrapeNow(ctx)["vllm:num_requests_running"]; ok {
 			res.MetricsURL = ptr(rn.metricsURL)
@@ -1698,6 +1730,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 			rn.metricsURL = ""
 		}
 	}
+	res.ServerVersion, res.CacheConfig = serverInfo(ctx, rn.client, rn.root, rn.metricsURL, rn.auth)
 	rn.run.update(func() { rn.run.Resolved = res; rn.run.Progress = Progress{Phase: "kalibrasyon"} })
 	rn.setupGPU(ctx)
 	if err := rn.calibrate(ctx); err != nil {
@@ -1711,6 +1744,8 @@ func (rn *Runner) execute(ctx context.Context) error {
 	rn.t0 = time.Now()
 	tctx, stopTele := context.WithCancel(ctx)
 	defer stopTele()
+	rn.lag.t0 = rn.t0
+	go rn.lag.run(tctx)
 	go rn.telemetryLoop(tctx)
 
 	if load.Warmup > 0 {
@@ -1759,6 +1794,12 @@ func (rn *Runner) execute(ctx context.Context) error {
 		s := summarize(level, results, cfg.SLO)
 		s.TStart, s.TEnd = round(w0.Sub(rn.t0).Seconds(), 1), round(w1.Sub(rn.t0).Seconds(), 1)
 		windows = append(windows, [2]time.Time{w0, w1})
+		var cpuMean float64
+		rn.run.update(func() { s.Client, cpuMean = clientStage(rn.run.Timeseries, rn.lag, s.TStart, s.TEnd) })
+		if s.Client != nil && (cpuMean >= cpuWarnPct || s.Client.LagP99 > lagWarnMs) {
+			rn.warn(fmt.Sprintf("Seviye %g: istemci doyuma ulaştı, sonuçlar istemci sınırlı olabilir (istemci CPU ort. %%%.0f, zamanlayıcı gecikmesi p99 %.0f ms). "+
+				"ibench'i daha güçlü bir makineden çalıştırın ya da yükü düşürün", level, cpuMean, s.Client.LagP99))
+		}
 		if s.E2E != nil {
 			rn.estE2E = time.Duration(s.E2E.P50 * float64(time.Millisecond))
 		}
@@ -1801,6 +1842,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 				}
 			})
 		}
+		networkShare(&s)
 		if rn.smi != nil {
 			s.GPU = rn.smiStage(w0, w1)
 		}

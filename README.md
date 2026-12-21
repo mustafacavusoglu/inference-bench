@@ -228,6 +228,21 @@ thanos-querier'a ServiceAccount token'ı ile gidilir: utilization, bellek, güç
 
 Prometheus/DCGM yoksa (tek makine, docker/podman, WSL, dizüstü) `ibench`, çalıştığı makinede saniyede bir `nvidia-smi` örnekler ve aynı değerleri üretir: GPU'lar üzerinden ortalama utilization, toplam bellek ve güç. Varsayılan açıktır (`"local_gpu": true` ya da arayüzdeki onay kutusu) ve yalnızca Prometheus etkin değilse kullanılır. `nvidia-smi` `PATH`'te olmalı ve `ibench` GPU'nun bulunduğu makinede çalışmalı (başka makinedeki endpoint ölçülmez). Bellek, GPU'da kullanılan toplamdır; diğer süreçler de dahildir. Utilization "bir kernel çalışıyordu" demektir, doygunluk göstermez.
 
+**Ağ ve istemci sağlığı**
+
+- Yük başlamadan önce `ibench`, endpoint'e 10 küçük `GET /v1/models` isteğiyle sıcak bir bağlantı üzerinden RTT ölçer (`resolved.network`: `rtt_ms_min`, `rtt_ms_p50`, `rtt_ms_p95`) ve yeni bir bağlantının TCP + TLS kurulma süresini (`connect_ms`, 3 ölçümün medyanı) bulur. Bant genişliği ölçümü değildir. `HTTPS_PROXY` tanımlıysa bağlantı süresi proxy'ye kadar olan süredir.
+- İstemci saniyede bir kendini örnekler (`timeseries[].cpu_pct`, `rx_bps`, `tx_bps`, `lag_ms`):
+  - `cpu_pct`: `ibench` sürecinin CPU süresi (`getrusage(RUSAGE_SELF)` farkı / geçen süre), kullanılabilir çekirdeklerin yüzdesi olarak (`NumCPU` ile `GOMAXPROCS`'un küçüğü; Go 1.25+ ile CPU sınırı olan bir konteynerde sınır `GOMAXPROCS`'tur).
+  - `rx_bps`, `tx_bps`: saniyede alınan ve gönderilen tel **bit**'i, TLS yükü dahil. Yük istemcisinin soketlerindeki baytlar sayılır (sarmalanmış `net.Conn`; soket okuma/yazma başına bir atomik toplama). `/metrics` scrape'i aynı istemciyle yapıldığı için o da sayılır.
+  - `lag_ms`: o saniyedeki 100 ms'lik bir zamanlayıcının en kötü gecikmesi. Doygun bir istemci zamanlayıcılarını geç uyandırır.
+- `stages[].client` aşamanın maksimumlarını verir: `cpu_pct_max`, `rx_mbps_max`, `tx_mbps_max` (saniyede megabit) ve `lag_ms_p99`. Bir aşamada ortalama istemci CPU'su %85 ve üstündeyse ya da `lag_ms_p99` 50 ms'yi aşarsa seviye adıyla uyarı eklenir: "istemci doyuma ulaştı, sonuçlar istemci sınırlı olabilir". Bir saniyeden kısa aşamada istemci örneği olmayabilir (`client` `null`).
+- `stages[].network_ms`: TTFT'nin vLLM dışında (ağ, Route/gateway, proxy) geçen kısmı = istemci TTFT ortalaması − sunucu TTFT ortalaması (`server.ttft_ms`, `/metrics`'ten), en az 0. İstemci ortalaması gerçek gönderim anından sayılır; yani istek hızı modunda `client_queue` beklemesi ağ sayılmaz. Sunucu TTFT'si yoksa `null`. Sunucu ortalamasına ısınma istekleri de girer, istemci ortalamasına girmez.
+
+**Kaynak ve etiketler**
+
+- `config.labels`: serbest etiketler, örneğin `{"gpu": "H100", "node_arch": "arm64", "quant": "fp8", "tp": "2"}`. En fazla 20 anahtar; anahtar `[a-z0-9_.-]` ile 1-40 karakter; değer en fazla 120 karakter. Etiketler raporda (config bloğu ve karşılaştırma tablosu) ve arayüzdeki geçmişte görünür. Arayüz formunda `anahtar=değer` yazılan bir metin kutusu vardır.
+- `resolved.ibench_version`, `resolved.client` (`os`, `arch`, `cpus`, `hostname`), `resolved.server_version` (vLLM `GET /version`, yanıt verirse) ve `resolved.cache_config` (`vllm:cache_config_info` etiketleri: `block_size`, `num_gpu_blocks`, `gpu_memory_utilization` gibi; varsa).
+
 **Zamanlama**
 
 - Monotonic clock kullanılır.
@@ -247,10 +262,11 @@ Tek HTML dosyası; plotly gömülü olduğu için air-gapped ortamda da açılı
   - TTFT ve TPOT dağılım eğrileri (kümülatif): her yük seviyesinde isteklerin yüzde kaçının SLO'yu tuttuğu doğrudan okunur.
   - Girdi uzunluğu ↔ TTFT: her nokta bir istek; eğim prefill maliyetini, dikey yayılma kuyruğu gösterir.
   - Throughput - kullanıcı başına hız dengesi (SLO sınırı işaretli), goodput, queue/prefill/decode dağılımı.
-  - Zaman çizelgesi: açık istek ve sunucu kuyruğu, saniye saniye canlı çıkış tok/s, KV cache ve GPU.
+  - Zaman çizelgesi: açık istek ve sunucu kuyruğu, saniye saniye canlı çıkış tok/s, KV cache, GPU ve `ibench`'in kendi CPU'su.
   - Karşılaştırma raporunda ek olarak kapasite özeti (SLO noktasında ve tepe tok/s, çalıştırma başına bir çubuk).
 - "Gecikme ekseni: log / lineer" düğmesi TTFT, E2E ve dağılım grafiklerinin eksenini değiştirir. Varsayılan log; düşük yükteki 60 ms ile aşırı yükteki 10 sn aynı grafikte okunur.
-- Seviye tablosu, config ve sözlük.
+- Seviye tablosu (sunucu TTFT'si biliniyorsa "Ağ/proxy ms" sütunuyla), config (etiketler, sürümler, ağ ölçümü) ve sözlük.
+- "Ne anlama geliyor" bölümü TTFT'nin hangi payının vLLM dışında geçtiğini söyler. Karşılaştırma tablosunda etiket sütunu vardır.
 
 ## Config örneği
 
@@ -259,6 +275,7 @@ Tek HTML dosyası; plotly gömülü olduğu için air-gapped ortamda da açılı
 ```json
 {
   "name": "llama-3-8b-deneme",
+  "labels": { "gpu": "H100", "node_arch": "amd64", "quant": "fp8", "tp": "1" },
   "endpoint": {
     "type": "service",
     "name": "llama-predictor",
@@ -551,6 +568,8 @@ Hepsi `ibench mock` demo verisidir.
 - `mock.go`: sahte vLLM sunucusu
 - `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config
 - `gpu_local.go`: yerel `nvidia-smi` GPU telemetrisi
+- `nethealth.go`: ağ ölçümü ve istemci sağlığı (CPU, bayt, zamanlayıcı gecikmesi)
+- `provenance.go`: etiketler, istemci bilgisi, vLLM sürümü ve cache ayarı
 - `.github/workflows/build.yml`: her push'ta test + çok platformlu binary build
 - `web/`: `index.html`, `report.html`, `plotly.min.js`
 - `assets/sharegpt.jsonl`: gömülü ShareGPT alt kümesi
