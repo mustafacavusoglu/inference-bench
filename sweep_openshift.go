@@ -142,10 +142,10 @@ func (rt *openshiftRuntime) patch(ctx context.Context, args []string) error {
 // Start patches the variant's args over the original args and waits until the rollout is complete.
 func (rt *openshiftRuntime) Start(ctx context.Context, s SweepServer, v SweepVariant) error {
 	prev := rt.gen
+	rt.patched = true // before the PATCH: if it was applied but the answer got lost, Restore must still run (it is idempotent)
 	if err := rt.patch(ctx, mergeFlags(rt.Orig, mergeVariant(s.BaseArgs, v))); err != nil {
 		return err
 	}
-	rt.patched = true
 	return rt.waitRollout(ctx, prev)
 }
 

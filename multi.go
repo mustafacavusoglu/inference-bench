@@ -108,6 +108,15 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 		slugs[strings.ToLower(slug)] = true
 		mc.Targets, mc.Slugs = append(mc.Targets, cfg), append(mc.Slugs, slug)
 	}
+	if mc.Parallel {
+		total := 0.0
+		for _, c := range mc.Targets {
+			total += maxInflight(c.Load)
+		}
+		if total > maxParallelInflight {
+			return mc, true, fmt.Errorf("aynı anda koşan hedeflerin toplam en yüksek eşzamanlılığı %g; en fazla %d olabilir (seviyeleri veya max_concurrency'yi düşürün)", total, maxParallelInflight)
+		}
+	}
 	return mc, true, nil
 }
 
@@ -218,4 +227,23 @@ func printTargets(w io.Writer, sum GroupSummary) {
 			num(r.RecOutTokPerS, "%.0f"), num(r.RecTTFTp95, "%.0f"), num(r.RecTPOTp95, "%.1f"), num(r.PeakOutTokPerS, "%.0f"), r.Errors)
 	}
 	tw.Flush()
+}
+
+// maxParallelInflight: the same limit as one run's max_concurrency, for all targets of a parallel group together.
+const maxParallelInflight = 4096
+
+// maxInflight is the most requests one target can have open: its highest level in concurrency mode,
+// max_concurrency in rate mode.
+func maxInflight(l LoadCfg) float64 {
+	if l.Mode != "concurrency" {
+		return float64(l.MaxConcurrency)
+	}
+	m := 0.0
+	for _, v := range l.Levels {
+		m = max(m, v)
+	}
+	if l.Search != nil {
+		m = max(m, l.Search.Max)
+	}
+	return m
 }

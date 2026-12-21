@@ -628,7 +628,7 @@ function draw() {                        // (re)build everything: colours depend
 // ---------------------------------------------------------------- table export (CSV / Markdown, client side)
 
 const cells = tr => [...tr.cells].flatMap(c => [c.textContent.trim(), ...Array(c.colSpan - 1).fill("")]);   // colspan -> empty cells
-const csvCell = v => /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+const csvCell = v => { v = /^[=+\-@\t\r]/.test(v) ? "'" + v : v; return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };   // no formulas in a spreadsheet
 const mdCell = v => v.replace(/\|/g, "\\|").replace(/\s*[\r\n]+\s*/g, " ");
 function toMarkdown(rows) {
   const row = r => `| ${r.map(mdCell).join(" | ")} |`;

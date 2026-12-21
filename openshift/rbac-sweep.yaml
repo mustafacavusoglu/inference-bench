@@ -8,7 +8,8 @@
 #   oc apply  -n <model-ns> -f openshift/rbac-sweep.yaml
 #   oc delete -n <model-ns> -f openshift/rbac-sweep.yaml      # when the sweep is done
 #
-# Least privilege: write the name of the one resource into resourceNames (uncomment below).
+# Least privilege: resourceNames limits the patch right to the one model resource. Replace CHANGE-ME with its
+# name before you apply (the sweep fails with "yetki yok" until you do). Delete the rule you do not need.
 # The subject is the ServiceAccount inference-bench/inference-bench (the pod or Job that runs `ibench sweep`).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -18,11 +19,11 @@ rules:
   - apiGroups: ["serving.kserve.io"]
     resources: ["inferenceservices"]
     verbs: ["get", "patch"]
-    # resourceNames: ["my-model"]
+    resourceNames: ["CHANGE-ME"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "patch"]
-    # resourceNames: ["my-vllm"]
+    resourceNames: ["CHANGE-ME"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

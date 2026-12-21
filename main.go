@@ -101,6 +101,10 @@ func main() {
 		html := fs.String("html", "", "also write an HTML report")
 		failUnder := fs.Float64("fail-under", 0, "exit 3 if the SLO capacity level is below this (CI gate)")
 		fs.Parse(os.Args[2:])
+		if !(*failUnder >= 0) { // also refuses NaN
+			log.Print("-fail-under 0 veya pozitif bir sayı olmalı")
+			os.Exit(2)
+		}
 		os.Exit(runCLIGate(*cfgPath, *out, *html, *failUnder))
 	case "sweep":
 		cfgPath := fs.String("f", "", "sweep config JSON file (required)")
@@ -271,6 +275,7 @@ func runCLIGate(cfgPath, out, html string, failUnder float64) int {
 	}
 	id := newRunID()
 	out = strings.ReplaceAll(out, "{id}", id) // -o /data/runs/nightly-{id}.json: a new dated file per scheduled run
+	html = strings.ReplaceAll(html, "{id}", id)
 	if out == "" {
 		out = "run-" + id + ".json"
 	} else if base := strings.TrimSuffix(filepath.Base(out), ".json"); safeID.MatchString(base) {
@@ -400,6 +405,7 @@ func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
 		}
 	}
 	gid := newRunID()
+	out = strings.ReplaceAll(out, "{id}", gid)
 	if out == "" {
 		out = "multi-" + gid
 	}

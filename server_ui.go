@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // ---------------------------------------------------------------- run list (search, paging, cache)
@@ -147,12 +148,54 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	reply(w, run.JSON())
 }
 
-const importLimit = 50 << 20
+const importLimit = 20 << 20
+
+var importSlot = make(chan struct{}, 1) // one import at a time: decoding a big run file takes a lot of memory
+
+// sanitizeImported applies the limits a run made by ibench itself always meets, so an uploaded file cannot
+// bloat the history list, /metrics or the page (name, labels, warnings, stages, samples).
+func sanitizeImported(run *Run) error {
+	if utf8.RuneCountInString(run.Name) > 100 {
+		return errors.New("run: name en fazla 100 karakter")
+	}
+	if err := validateLabels(run.Config.Labels); err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+	if len(run.Stages) > 64 {
+		return fmt.Errorf("run: en fazla 64 aşama (%d verildi)", len(run.Stages))
+	}
+	if run.Finished != nil {
+		if _, err := time.Parse(time.RFC3339, *run.Finished); err != nil {
+			run.Finished = nil
+		}
+	}
+	if len(run.Warnings) > 50 {
+		run.Warnings = run.Warnings[:50]
+	}
+	for i, w := range run.Warnings {
+		if len(w) > 500 {
+			run.Warnings[i] = w[:500]
+		}
+	}
+	for i := range run.Stages {
+		if s := &run.Stages[i]; len(s.Samples) > 5000 {
+			s.Samples = s.Samples[:5000]
+		}
+	}
+	return nil
+}
 
 // importRun: POST /api/runs/import takes a run JSON written by the CLI or a Job, as a multipart "file" or as the
 // raw body. It is decoded through the typed Run (markup in a number is refused), gets a new id and the uploader
 // as owner, and is stored like any other run. Secrets are scrubbed again, and a group link is dropped.
 func (s *server) importRun(w http.ResponseWriter, r *http.Request) {
+	select {
+	case importSlot <- struct{}{}:
+		defer func() { <-importSlot }()
+	default:
+		fail(w, 429, "başka bir içe aktarma sürüyor, biraz sonra tekrar deneyin")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, importLimit+1<<20)
 	var b []byte
 	var err error
@@ -166,11 +209,15 @@ func (s *server) importRun(w http.ResponseWriter, r *http.Request) {
 		b, err = io.ReadAll(r.Body)
 	}
 	if err != nil || len(b) == 0 || len(b) > importLimit {
-		fail(w, 400, "dosya okunamadı (en fazla 50 MB)")
+		fail(w, 400, "dosya okunamadı (en fazla 20 MB)")
 		return
 	}
 	run, err := parseRunBytes(b, "run")
 	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if err := sanitizeImported(run); err != nil {
 		fail(w, 400, err.Error())
 		return
 	}

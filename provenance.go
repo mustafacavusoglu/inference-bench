@@ -47,7 +47,9 @@ func validateLabels(m map[string]string) error {
 		if !labelKey.MatchString(k) {
 			return fmt.Errorf("labels: geçersiz anahtar %q (yalnız a-z 0-9 _ . - ve 1-40 karakter)", k)
 		}
-		if utf8.RuneCountInString(v) > maxLabelValue || strings.IndexFunc(v, unicode.IsControl) >= 0 {
+		if utf8.RuneCountInString(v) > maxLabelValue || strings.IndexFunc(v, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029
+		}) >= 0 {
 			return fmt.Errorf("labels: %s değeri geçersiz (en fazla %d karakter, satır sonu/kontrol karakteri yok)", k, maxLabelValue)
 		}
 	}

@@ -55,6 +55,11 @@ func loadExportRun(path string) *exportRun {
 		if r.Finished != nil {
 			er.when = *r.Finished
 		}
+		if t, err := time.Parse(time.RFC3339, er.when); err == nil {
+			er.when = t.UTC().Format(time.RFC3339Nano) // comparable as a string
+		} else {
+			er.when = "" // a crafted "finished" cannot win the newest-run choice
+		}
 	}
 	exportCache.Lock()
 	exportCache.m[path] = exportCacheEntry{fi.ModTime(), fi.Size(), er}
@@ -79,7 +84,7 @@ func promLabels(r *exportRun) string {
 	sort.Strings(keys)
 	for _, k := range keys {
 		n := promLabelBad.ReplaceAllString(k, "_")
-		if seen[n] || strings.HasPrefix(n, "__") || (n[0] >= '0' && n[0] <= '9') {
+		if n == "" || seen[n] || strings.HasPrefix(n, "__") || (n[0] >= '0' && n[0] <= '9') {
 			n = "label_" + n
 		}
 		if seen[n] {

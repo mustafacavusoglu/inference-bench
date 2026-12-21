@@ -173,7 +173,7 @@ func (s *server) routes() http.Handler {
 			return
 		}
 		s.mu.Lock()
-		if s.stop != nil {
+		if s.stop != nil && slices.Contains(s.live, cur) { // still the start that was checked, not a newer one
 			s.stop() // a group stops as a whole
 		}
 		s.mu.Unlock()

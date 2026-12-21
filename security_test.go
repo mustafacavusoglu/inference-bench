@@ -236,3 +236,60 @@ func TestMetadataIPForms(t *testing.T) {
 		t.Error("metadata target through a proxy must be refused")
 	}
 }
+
+func TestImportedRunLimits(t *testing.T) {
+	bad := []Run{
+		{Name: strings.Repeat("x", 101)},
+		{Config: Config{Labels: map[string]string{"": "x"}}},
+		{Config: Config{Labels: map[string]string{"gpu": "H100‮"}}},
+		{Stages: make([]Stage, 65)},
+	}
+	for i := range bad {
+		if sanitizeImported(&bad[i]) == nil {
+			t.Errorf("case %d must be refused", i)
+		}
+	}
+	fin := "zzzz"
+	r := Run{Finished: &fin, Warnings: make([]string, 3000), Stages: []Stage{{Samples: make([][]any, 9000)}}}
+	if err := sanitizeImported(&r); err != nil || r.Finished != nil || len(r.Warnings) != 50 || len(r.Stages[0].Samples) != 5000 {
+		t.Fatalf("not trimmed: %v %v %d %d", err, r.Finished, len(r.Warnings), len(r.Stages[0].Samples))
+	}
+}
+
+func TestPromLabelsEmptyKey(t *testing.T) {
+	out := promLabels(&exportRun{id: "a", labels: map[string]string{"": "x", "-": "y"}})
+	if !strings.Contains(out, `label_="x"`) {
+		t.Fatal(out)
+	}
+}
+
+func TestCSVSafe(t *testing.T) {
+	for in, want := range map[string]string{`=HYPERLINK("x")`: `'=HYPERLINK("x")`, "+1": "'+1", "@SUM(1)": "'@SUM(1)", "Llama 8B": "Llama 8B", "": ""} {
+		if got := csvSafe(in); got != want {
+			t.Errorf("csvSafe(%q) = %q", in, got)
+		}
+	}
+	if termSafe("a\x1b[2Jb\nc") != "a[2Jbc" {
+		t.Error(termSafe("a\x1b[2Jb\nc"))
+	}
+}
+
+func TestURLSecretsAndParallelCap(t *testing.T) {
+	for _, u := range []string{"http://bob:pw@h:8000", "http://h:8000/v1?token=x"} {
+		if _, err := parseConfig([]byte(`{"endpoint":{"type":"url","url":"` + u + `"}}`)); err == nil {
+			t.Error("must refuse", u)
+		}
+	}
+	tgt := `{"endpoint":{"type":"url","url":"http://h%d"}}`
+	ts := []string{}
+	for i := 0; i < 2; i++ {
+		ts = append(ts, strings.Replace(tgt, "%d", string(rune('a'+i)), 1))
+	}
+	cfg := `{"parallel":true,"load":{"levels":[4096]},"targets":[` + strings.Join(ts, ",") + `]}`
+	if _, _, err := parseMulti([]byte(cfg)); err == nil {
+		t.Error("2×4096 in parallel must be refused")
+	}
+	if _, _, err := parseMulti([]byte(strings.Replace(cfg, "4096", "2048", 1))); err != nil {
+		t.Error("2×2048 in parallel is allowed:", err)
+	}
+}

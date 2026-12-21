@@ -97,6 +97,11 @@ func parseSweepConfig(b []byte) (SweepConfig, error) {
 	case s.ReadyTimeoutS <= 0 || s.ReadyTimeoutS > 7200:
 		return sc, errors.New("server.ready_timeout_s (0,7200] olmalı")
 	}
+	for _, v := range sc.Variants {
+		if n := strings.ToLower(v.Name); n == "summary" || n == "comparison" {
+			return sc, fmt.Errorf("variant adı %q olamaz (çıktı dosyasıyla çakışır)", v.Name)
+		}
+	}
 	mv, err := expandMatrix(sc.Matrix, s.NegateFalse)
 	if err != nil {
 		return sc, err

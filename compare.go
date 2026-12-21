@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 )
 
 const exitGate = 3 // the run is fine, but a capacity gate (-fail-under, compare -max-drop) failed
@@ -69,7 +70,7 @@ func compareCLI(args []string) int {
 	if err != nil {
 		return 2
 	}
-	if len(files) != 2 || *maxDrop < 0 {
+	if len(files) != 2 || !(*maxDrop >= 0) { // !(>=) also refuses NaN
 		log.Print("kullanım: ibench compare base.json new.json [-max-drop 10]")
 		return 2
 	}
@@ -102,7 +103,7 @@ func pct(a, b *float64) *float64 {
 func compareRuns(w io.Writer, base, cur *Run, maxDrop float64) (failed bool) {
 	bc, nc := capacityOf(base), capacityOf(cur)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintf(tw, "metrik\t%s (base)\t%s (yeni)\tdeğişim\t\n", base.Name, cur.Name)
+	fmt.Fprintf(tw, "metrik\t%s (base)\t%s (yeni)\tdeğişim\t\n", termSafe(base.Name), termSafe(cur.Name))
 	row := func(label string, a, b *float64, f string, gated bool) {
 		ch, flag := "-", ""
 		if a != nil && b == nil && gated { // had a capacity, now none: counts as a 100% drop
@@ -191,7 +192,7 @@ func writeCSV(w io.Writer, runs []*Run, names []string, extra []string) error {
 			b, _ := json.Marshal(s)
 			var m map[string]any
 			json.Unmarshal(b, &m)
-			row := []string{name, r.Config.Load.Mode, strconv.FormatFloat(s.Level, 'f', -1, 64), strconv.FormatBool(rec == s)}
+			row := []string{csvSafe(name), r.Config.Load.Mode, strconv.FormatFloat(s.Level, 'f', -1, 64), strconv.FormatBool(rec == s)}
 			for _, c := range cols {
 				row = append(row, stageValue(m, c))
 			}
@@ -261,4 +262,22 @@ func reportCSVCLI(spec, out string, files []string) int {
 		return 1
 	}
 	return 0
+}
+
+// csvSafe keeps a spreadsheet from running a cell as a formula (=, +, -, @, tab, CR at the start).
+func csvSafe(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
+}
+
+// termSafe drops control characters (ANSI escapes, fake lines) from run names printed to the terminal.
+func termSafe(v string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, v)
 }

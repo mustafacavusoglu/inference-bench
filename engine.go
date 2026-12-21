@@ -163,6 +163,8 @@ func (c Config) validate() error {
 		return errors.New("endpoint.type: litellm | service | route | pod | url")
 	case c.Endpoint.Type == "litellm" && c.Model == "":
 		return errors.New("LiteLLM için model adı gerekli")
+	case hasURLSecret(c.Endpoint.URL) || hasURLSecret(c.Endpoint.MetricsURL):
+		return errors.New("endpoint.url / metrics_url içinde kullanıcı:parola veya sorgu (?token=...) olmasın: run dosyasına yazılır. api_key veya headers kullanın")
 	case c.Endpoint.Port < 1 || c.Endpoint.Port > 65535:
 		return errors.New("endpoint.port 1-65535 olmalı")
 	case !in(c.Endpoint.Scheme, "http", "https"):
@@ -435,7 +437,7 @@ func kubeDo(ctx context.Context, method, path, contentType string, body []byte, 
 		if out == nil {
 			return nil
 		}
-		return json.NewDecoder(resp.Body).Decode(out)
+		return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 	case 403:
 		return fmt.Errorf("yetki yok (%s): ServiceAccount RBAC ayarını kontrol edin", path)
 	case 404:
@@ -1981,4 +1983,10 @@ func (rn *Runner) execute(ctx context.Context) error {
 	}
 	rn.run.update(func() { rn.run.Progress.Phase = "bitti" })
 	return nil
+}
+
+// hasURLSecret: user:password or a query string in a URL would be stored in the run file as it is.
+func hasURLSecret(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.User != nil || u.RawQuery != "")
 }
