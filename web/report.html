@@ -55,15 +55,21 @@ const G = v => String(parseFloat(Number(v).toPrecision(6)));            // pytho
 const g = (s, ...path) => { for (const p of path) s = (s || {})[p]; return s; };
 const num = v => typeof v === "number" ? v : null;
 const unit = run => run.config.load.mode === "concurrency" ? "eşzamanlı istek" : "istek/s";
+// api = "embeddings" | "rerank": no streaming, so no TTFT/TPOT; throughput is items/s and the SLO is the p95 E2E
+const itemsRun = run => ["embeddings", "rerank"].includes(run.config.api);
+const itemName = run => run.config.api === "rerank" ? "doküman" : "metin";
+const itemsPer = run => run.config.api === "rerank" ? run.config.dataset.documents : run.config.dataset.batch_size;
 const lvl = (run, l) => run.config.load.mode === "concurrency" ? `c=${G(l)}` : `${G(l)} istek/s`;
 // measured stages sorted by level (load.search runs them out of order); of a level measured twice the last one
-const stages = run => { const m = new Map(); (run.stages || []).forEach(s => { if (s.ttft) m.set(s.level, s); }); return [...m.values()].sort((a, b) => a.level - b.level); };
+const stages = run => { const m = new Map(); (run.stages || []).forEach(s => { if (s.ttft || (itemsRun(run) && s.e2e && s.items_per_s != null)) m.set(s.level, s); }); return [...m.values()].sort((a, b) => a.level - b.level); };
 const tok = s => s.steady_out_tok_per_s != null ? s.steady_out_tok_per_s : s.out_tok_per_s;   // steady when present
 const maxBy = (a, fn) => a.reduce((b, x) => fn(x) > fn(b) ? x : b, a[0]);
 
 function recommend(run) {                      // port of bench.recommend: highest level whose every stage meets the SLO
   const slo = run.config.slo, all = run.stages || [];
-  const ok = s => s.ttft && s.errors <= 0.01 * s.requests && s.ttft.p95 <= slo.ttft_ms && (!s.tpot || s.tpot.p95 <= slo.tpot_ms);
+  const ok = s => s.items_per_s != null                    // embeddings / rerank stage: p95 E2E (Go: meetsSLOItems)
+    ? s.e2e && s.errors <= 0.01 * s.requests && s.e2e.p95 <= slo.e2e_ms
+    : s.ttft && s.errors <= 0.01 * s.requests && s.ttft.p95 <= slo.ttft_ms && (!s.tpot || s.tpot.p95 <= slo.tpot_ms);
   const fail = new Set(all.filter(s => !ok(s)).map(s => s.level));
   let best = null;
   for (const s of all) if (!fail.has(s.level) && (!best || s.level >= best.level)) best = s;
@@ -72,7 +78,32 @@ function recommend(run) {                      // port of bench.recommend: highe
 
 // ---------------------------------------------------------------- insights
 
+// load.search result as one sentence (null without a search)
+function searchInsight(run) {
+  const sr = run.search;
+  if (!sr || !sr.probes) return null;
+  const n = sr.probes.length, last = sr.probes[n - 1] || {};
+  return (sr.found_level != null ? `Otomatik arama: SLO içindeki en yüksek seviye <b>${lvl(run, sr.found_level)}</b>, ${n} denemede bulundu`
+    : `Otomatik arama: ${n} denemede SLO içinde bir seviye bulunamadı`) +
+    (last.confirm ? (sr.confirmed ? "; 2× istekle tekrar ölçüldü, SLO yine karşılandı." : "; doğrulama ölçümünde SLO karşılanmadı, bir adım aşağı inildi.") : ".");
+}
+
+// client queue and error notes shared by chat and items insights
+function tailInsights(run, st, out) {
+  const cq = Math.max(0, ...st.map(s => g(s, "client_queue", "p95") || 0));
+  if (cq > 10)
+    out.push(`İstemci eşzamanlılık sınırı (max_concurrency) nedeniyle istekler gönderilmeden önce p95 ${f(cq)} ms bekledi. ` +
+      `Bu bekleme, kullanıcının göreceği gibi ${itemsRun(run) ? "E2E'ye" : "TTFT ve E2E'ye"} dahildir; sunucunun kendi gecikmesini görmek için max_concurrency'yi artırın.`);
+  const errs = (run.stages || []).reduce((a, s) => a + s.errors, 0);
+  if (errs) {
+    let top = null;
+    for (const s of run.stages) { top = (s.error_samples || [])[0]; if (top) break; }
+    out.push(`Toplam ${errs} hatalı istek. En sık: <code>${top ? esc(top.error) : ""}</code>`);
+  }
+}
+
 function insights(run) {
+  if (itemsRun(run)) return itemsInsights(run);
   const st = stages(run), slo = run.config.slo, rec = recommend(run);
   if (!st.length) return ["Tamamlanmış ölçüm yok."];
   const out = [], u = unit(run);
@@ -84,13 +115,8 @@ function insights(run) {
     out.push(`<b>En düşük yük seviyesinde bile SLO karşılanmadı</b> (p95 TTFT ${f(st[0].ttft.p95)} ms, ` +
       `p95 TPOT ${f(g(st[0], "tpot", "p95"))} ms). Daha düşük yük, daha kısa girdi veya daha güçlü donanım gerekli.`);
   }
-  const sr = run.search;
-  if (sr && sr.probes) {
-    const n = sr.probes.length, last = sr.probes[n - 1] || {};
-    out.push((sr.found_level != null ? `Otomatik arama: SLO içindeki en yüksek seviye <b>${lvl(run, sr.found_level)}</b>, ${n} denemede bulundu`
-      : `Otomatik arama: ${n} denemede SLO içinde bir seviye bulunamadı`) +
-      (last.confirm ? (sr.confirmed ? "; 2× istekle tekrar ölçüldü, SLO yine karşılandı." : "; doğrulama ölçümünde SLO karşılanmadı, bir adım aşağı inildi.") : "."));
-  }
+  const si = searchInsight(run);
+  if (si) out.push(si);
   const after = rec ? st.filter(s => s.level > rec.level) : st.slice(0, 1);
   if (after.length) {
     const b = after[0], why = [], cause = [], sv = b.server || {}, tp = g(b, "tpot", "p95");
@@ -122,24 +148,71 @@ function insights(run) {
   }
   if (st[0].user_tok_per_s)
     out.push(`Tek kullanıcı, yanıtı saniyede ~${f(st[0].user_tok_per_s)} token hızında görür (insan okuma hızı ~5–10 token/s).`);
-  const cq = Math.max(0, ...st.map(s => g(s, "client_queue", "p95") || 0));
-  if (cq > 10)
-    out.push(`İstemci eşzamanlılık sınırı (max_concurrency) nedeniyle istekler gönderilmeden önce p95 ${f(cq)} ms bekledi. ` +
-      `Bu bekleme, kullanıcının göreceği gibi TTFT ve E2E'ye dahildir; sunucunun kendi gecikmesini görmek için max_concurrency'yi artırın.`);
-  const errs = (run.stages || []).reduce((a, s) => a + s.errors, 0);
-  if (errs) {
-    let top = null;
-    for (const s of run.stages) { top = (s.error_samples || [])[0]; if (top) break; }
-    out.push(`Toplam ${errs} hatalı istek. En sık: <code>${top ? esc(top.error) : ""}</code>`);
+  tailInsights(run, st, out);
+  return out;
+}
+
+// embeddings / rerank: capacity, break point, saturation and the cost of one item
+function itemsInsights(run) {
+  const st = stages(run), slo = run.config.slo, rec = recommend(run), u = unit(run), it = itemName(run), per = itemsPer(run);
+  if (!st.length) return ["Tamamlanmış ölçüm yok."];
+  const out = [];
+  if (rec) {
+    out.push(`<b>${esc(run.name)}</b>, p95 E2E ≤ ${G(slo.e2e_ms)} ms hedefinde en fazla <b>${G(rec.level)} ${u}</b> karşılıyor; ` +
+      `bu noktada <b>${f(rec.items_per_s, 1)} ${it}/s</b> (${f(rec.req_per_s, 2)} istek/s, ${f(rec.in_tok_per_s)} giriş tok/s) işliyor.`);
+  } else {
+    out.push(`<b>En düşük yük seviyesinde bile SLO karşılanmadı</b> (p95 E2E ${f(st[0].e2e.p95)} ms, hedef ${G(slo.e2e_ms)} ms). ` +
+      `Daha düşük yük, istek başına daha az ${it} ya da daha güçlü donanım gerekli.`);
   }
+  const si = searchInsight(run);
+  if (si) out.push(si);
+  const b = (rec ? st.filter(s => s.level > rec.level) : st.slice(0, 1))[0];
+  if (b) {
+    const why = [], sv = b.server || {};
+    if (b.e2e.p95 > slo.e2e_ms) why.push(`E2E p95 ${f(b.e2e.p95)} ms`);
+    if (b.errors > 0.01 * b.requests) why.push(`hata oranı %${(b.errors / b.requests * 100).toFixed(1)}`);
+    if (why.length) out.push(`Kırılma noktası <b>${lvl(run, b.level)}</b>: ${why.join(", ")}` +
+      ((sv.waiting_max || 0) > 0 && sv.queue_ms ? ` — sebep: istekler sunucu kuyruğunda ortalama ${f(sv.queue_ms)} ms bekledi.` : "."));
+  }
+  for (let i = 1; i < st.length; i++) {
+    const prev = st[i - 1], s = st[i];
+    if (prev.items_per_s && s.items_per_s < prev.items_per_s * 1.1) {
+      out.push(`Throughput ${lvl(run, prev.level)} sonrasında doyuma ulaşıyor (${f(prev.items_per_s, 1)} → ${f(s.items_per_s, 1)} ${it}/s); ` +
+        `daha fazla yük yalnızca gecikmeyi artırır.`);
+      break;
+    }
+  }
+  const one = st[0];
+  out.push(`${lvl(run, one.level)} seviyesinde bir istek (${per} ${it}, ortalama ${f(one.in_tokens_mean)} giriş token) E2E p50 ${f(one.e2e.p50)} ms sürüyor; ` +
+    `${it} başına ~${f(one.e2e.p50 / per, 1)} ms. Batch / doküman sayısı büyüdükçe istek süresi uzar ama ${it}/s genelde artar: ` +
+    `RAG'de gecikme ile throughput arasındaki dengeyi bu sayıyı değiştirerek ölçün.`);
+  tailInsights(run, st, out);
   return out;
 }
 
 const kpiTiles = run => kpis(run).map(([l, v, u, cls]) => `<div class="kpi ${cls}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="u">${esc(u)}</div></div>`).join("");
 
+function itemsKpis(run) {
+  const st = stages(run), rec = recommend(run), it = itemName(run);
+  const peak = maxBy(st, s => s.items_per_s), total = run.stages.reduce((a, s) => a + s.requests, 0), errs = run.stages.reduce((a, s) => a + s.errors, 0);
+  const tiles = [
+    ["SLO içi kapasite", rec ? G(rec.level) : "Yok", rec ? unit(run) : "SLO karşılanmadı", rec ? "good" : "bad"],
+    [`SLO noktasında ${it}/s`, rec ? f(rec.items_per_s, 1) : "–", rec ? `${it}/s · ${f(rec.req_per_s, 2)} istek/s` : "", ""],
+    ["Tepe throughput", f(peak.items_per_s, 1), `${it}/s @ ${lvl(run, peak.level)}`, ""],
+    ["Tek kullanıcı E2E", f(st[0].e2e.p50), `ms E2E p50 @ ${lvl(run, st[0].level)}`, ""],
+    ["Giriş token hızı (tepe)", f(peak.in_tok_per_s), "tok/s", ""],
+    ["Hata oranı", total ? `%${(errs / total * 100).toFixed(1)}` : "–", `${errs} / ${total} istek`, errs > 0.01 * total ? "bad" : "good"]];
+  const gpus = (run.resolved || {}).gpus;
+  if (gpus > 0) tiles.splice(3, 0, ["GPU başına throughput", f(peak.items_per_s / gpus, 1), `${it}/s/GPU`, ""]);
+  const gs = st.filter(s => s.gpu);
+  if (gs.length) { const gp = maxBy(gs, s => s.gpu.util_max); tiles.push(["GPU kullanımı (tepe)", f(gp.gpu.util_max, 0, "%"), `bellek ${f(gp.gpu.mem_used_gb_max, 1)} GB`, ""]); }
+  return tiles;
+}
+
 function kpis(run) {
   const st = stages(run), rec = recommend(run);
   if (!st.length) return [];
+  if (itemsRun(run)) return itemsKpis(run);
   const peak = maxBy(st, tok), total = run.stages.reduce((a, s) => a + s.requests, 0), errs = run.stages.reduce((a, s) => a + s.errors, 0);
   const tiles = [
     ["SLO içi kapasite", rec ? G(rec.level) : "Yok", rec ? unit(run) : "SLO karşılanmadı", rec ? "good" : "bad"],
@@ -278,7 +351,27 @@ function prefillScatter(run) {
     sloH({xaxis: {title: {text: "giriş token"}}, yaxis: {title: {text: "TTFT ms"}}, hovermode: "closest"}, run.config.slo.ttft_ms, `${G(run.config.slo.ttft_ms)} ms`, logAxis), {ylog: true});
 }
 
+function itemsCharts(run) {
+  const st = stages(run), slo = run.config.slo, x = st.map(s => s.level), xl = levelsOf([run]), it = itemName(run);
+  const xt = `Yük (${unit(run)})`, axes = yt => ({xaxis: {title: {text: xt}}, yaxis: {title: {text: yt}}});
+  const out = [];
+  out.push(chart(`Throughput — yük arttıkça saniyede kaç ${it} işleniyor?`, [line(x, st.map(s => s.items_per_s), `${it}/s`, C[0])],
+    band({...axes(`${it} / s`), showlegend: false}, run), {xlog: xl}));
+  let tr = ["p50", "p95", "p99"].map((p, i) => line(x, st.map(s => s.e2e[p]), `E2E ${p}`, C[i]));
+  out.push(chart("Uçtan uca yanıt süresi (E2E)", tr, band(sloH(axes("ms"), slo.e2e_ms, `${G(slo.e2e_ms)} ms`, logAxis), run), {xlog: xl, ylog: true}));
+  out.push(chart("Goodput — SLO'yu karşılayan isteklerin oranı (yeşil ≥ %90)", [{
+    type: "bar", x: x.map(G), y: st.map(s => s.goodput_pct), name: "Goodput %",
+    marker: {color: st.map(s => s.goodput_pct >= 90 ? C[2] : C[7]), cornerradius: 4},
+    text: st.map(s => `${s.goodput_pct.toFixed(0)}%`), textposition: "outside", cliponaxis: false}],
+    {xaxis: {title: {text: xt}, type: "category"}, yaxis: {title: {text: "% istek"}, range: [0, 110]}, showlegend: false}));
+  out.push(chart("Giriş token hızı — model saniyede kaç token okuyor?", [line(x, st.map(s => s.in_tok_per_s), "giriş tok/s", C[2])],
+    band({...axes("token / s"), showlegend: false}, run), {xlog: xl}));
+  out.push(ecdf(run, 2, "E2E dağılımı — isteklerin yüzde kaçı şu süreden önce bitti?", "ms", slo.e2e_ms, `${G(slo.e2e_ms)} ms`, 0));
+  return out.filter(Boolean);
+}
+
 function singleCharts(run) {
+  if (itemsRun(run)) return itemsCharts(run);
   const st = stages(run), slo = run.config.slo, rec = recommend(run), x = st.map(s => s.level), xl = levelsOf([run]);
   const xt = `Yük (${unit(run)})`, out = [], card = cssv("--card");
   const hasSteady = st.some(s => s.steady_out_tok_per_s != null), hasTtfo = st.some(s => s.ttfo);
@@ -376,30 +469,35 @@ function timeline(run, label) {
 
 function compareCharts(runs) {
   const xl = levelsOf(runs), out = [];
-  const steadyAll = runs.every(r => stages(r).every(s => s.steady_out_tok_per_s != null));
-  const specs = [
+  const steadyAll = runs.every(r => stages(r).every(s => s.steady_out_tok_per_s != null)), allItems = runs.every(itemsRun);
+  const specs = allItems ? [
+    ["Throughput (öğe/s)", "öğe / s", s => s.items_per_s], ["Goodput %", "% istek", s => s.goodput_pct],
+    ["E2E p95", "ms", s => g(s, "e2e", "p95"), "e2e_ms"], ["E2E p50", "ms", s => g(s, "e2e", "p50")]] : [
     ["Throughput (çıkış tok/s)", "token / s", s => steadyAll ? s.steady_out_tok_per_s : s.out_tok_per_s],
     ["Goodput %", "% istek", s => s.goodput_pct],
-    ["TTFT p95", "ms", s => s.ttft.p95, "ttft_ms"], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95"), "tpot_ms"],
-    ["Uçtan uca yanıt süresi p95", "saniye", s => s.e2e.p95 / 1000]];
+    ["TTFT p95", "ms", s => g(s, "ttft", "p95"), "ttft_ms"], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95"), "tpot_ms"],
+    ["Uçtan uca yanıt süresi p95", "saniye", s => g(s, "e2e", "p95") / 1000]];
   for (const [title, yt, fn, limKey] of specs) {
     const tr = runs.map((r, i) => { const st = stages(r); return line(st.map(s => s.level), st.map(fn), r.name, C[i % C.length]); });
     const ylog = yt === "ms" || yt === "saniye", lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: yt}}};
     out.push(chart(title, tr, limKey ? sloLines(lay, runs, limKey, ylog && logAxis) : lay, {xlog: xl, ylog}));
   }
-  const tr = runs.map((r, i) => { const st = stages(r); return {
-    type: "scatter", mode: "lines+markers", x: st.map(tok), y: st.map(s => s.user_tok_per_s), name: r.name, text: st.map(s => lvl(r, s.level)),
-    line: {color: C[i % C.length], width: 2}, marker: {size: 8}, hovertemplate: "%{text}<br>sistem %{x:,.0f} tok/s<br>kullanıcı %{y:.1f} tok/s"}; });
-  out.push(chart("Verim ↔ kullanıcı deneyimi (sağ üst = iyi)", tr,
-    {xaxis: {title: {text: "Sistem throughput (tok/s)"}}, yaxis: {title: {text: "Kullanıcı başına tok/s"}}, hovermode: "closest"}));
+  if (!allItems) {
+    const tr = runs.map((r, i) => { const st = stages(r); return {
+      type: "scatter", mode: "lines+markers", x: st.map(tok), y: st.map(s => s.user_tok_per_s), name: r.name, text: st.map(s => lvl(r, s.level)),
+      line: {color: C[i % C.length], width: 2}, marker: {size: 8}, hovertemplate: "%{text}<br>sistem %{x:,.0f} tok/s<br>kullanıcı %{y:.1f} tok/s"}; });
+    out.push(chart("Verim ↔ kullanıcı deneyimi (sağ üst = iyi)", tr,
+      {xaxis: {title: {text: "Sistem throughput (tok/s)"}}, yaxis: {title: {text: "Kullanıcı başına tok/s"}}, hovermode: "closest"}));
+  }
 
   // headline numbers side by side: one bar per run (its colour), grouped by measure
-  const cats = ["SLO noktasında tok/s", "Tepe tok/s"], card = cssv("--card");
-  const bars = runs.map((r, i) => { const st = stages(r), rec = recommend(r), y = [rec ? rec.out_tok_per_s : 0, st.length ? tok(maxBy(st, tok)) : 0]; return {
+  const cats = allItems ? ["SLO noktasında öğe/s", "Tepe öğe/s"] : ["SLO noktasında tok/s", "Tepe tok/s"], card = cssv("--card");
+  const thr = allItems ? s => s.items_per_s : tok;
+  const bars = runs.map((r, i) => { const st = stages(r), rec = recommend(r), y = [rec ? thr(rec) : 0, st.length ? thr(maxBy(st, thr)) : 0]; return {
     type: "bar", x: cats, y, name: r.name, text: y.map(v => v ? f(v) : "SLO yok"), textposition: "outside", cliponaxis: false,
     marker: {color: C[i % C.length], cornerradius: 4, line: {width: 1, color: card}}}; });
   out.unshift(chart("Kapasite özeti — SLO içinde ve tepe noktada üretim", bars,
-    {barmode: "group", bargap: 0.3, yaxis: {title: {text: "token / s"}}, hovermode: "closest"}, {wide: true}));
+    {barmode: "group", bargap: 0.3, yaxis: {title: {text: allItems ? "öğe / s" : "token / s"}}, hovermode: "closest"}, {wide: true}));
   return out;
 }
 
@@ -408,7 +506,21 @@ function compareCharts(runs) {
 const EXP = '<div class="exp"><button type="button" data-exp="csv">CSV indir</button><button type="button" data-exp="md">Markdown kopyala</button></div>';
 const table = (head, rows) => EXP + `<div class="tbl"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 
+function itemsStageTable(run) {
+  const slo = run.config.slo, it = itemName(run), bad = (v, lim) => v != null && v > lim ? ' class="bad"' : "";
+  const head = ["Yük", "Başarılı", "İstek/s", `${it}/s`, "Giriş tok/s", "E2E p50", "E2E p95", "E2E p99", "Goodput", "Kuyruk ms", "GPU ort."];
+  const rows = run.stages.map(s => {
+    if (!s.e2e) return `<tr><td>${esc(lvl(run, s.level))}</td><td colspan="${head.length - 1}">tüm istekler başarısız: ${esc(((s.error_samples || [])[0] || {}).error)}</td></tr>`;
+    const sv = s.server || {}, gp = s.gpu || {};
+    return `<tr><td>${esc(lvl(run, s.level))}</td><td>${s.ok}/${s.requests}</td><td>${f(s.req_per_s, 2)}</td><td>${f(s.items_per_s, 1)}</td><td>${f(s.in_tok_per_s)}</td>` +
+      `<td>${f(s.e2e.p50)}</td><td${bad(s.e2e.p95, slo.e2e_ms)}>${f(s.e2e.p95)}</td><td>${f(s.e2e.p99)}</td><td>${f(s.goodput_pct, 0, "%")}</td>` +
+      `<td>${f(sv.queue_ms)}</td><td>${f(gp.util_mean, 0, "%")}</td></tr>`;
+  });
+  return table(head, rows);
+}
+
 function stageTable(run) {
+  if (itemsRun(run)) return itemsStageTable(run);
   const slo = run.config.slo, steady = run.stages.some(s => s.steady_out_tok_per_s != null), ttfo = run.stages.some(s => s.ttfo), net = run.stages.some(s => s.network_ms != null);
   const bad = (v, lim) => v != null && v > lim ? ' class="bad"' : "";
   const head = ["Yük", "Başarılı", "İstek/s", "Çıkış tok/s", ...(steady ? ["Kararlı tok/s"] : []), "TTFT p50", "TTFT p95", "TTFT p99",
@@ -433,13 +545,14 @@ const labelText = run => labelPairs(run).map(esc).join(", ");
 
 function compareTable(runs) {
   const rows = runs.map((r, i) => {
-    const st = stages(r), rec = recommend(r), peak = st.length ? maxBy(st, tok) : null;
+    const it = itemsRun(r), thr = it ? s => s.items_per_s : tok, un = it ? ` ${itemName(r)}/s` : "";   // embeddings / rerank: items/s and E2E instead of tok/s and TTFT
+    const st = stages(r), rec = recommend(r), peak = st.length ? maxBy(st, thr) : null;
     return `<tr><td><span class="dot" style="background:${C[i % C.length]}"></span>${esc(r.name)}</td><td>${esc((r.resolved || {}).model || "")}</td>` +
-      `<td>${rec ? G(rec.level) : "Yok"}</td><td>${rec ? f(rec.out_tok_per_s) : "–"}</td><td>${peak ? f(tok(peak)) : "–"}</td>` +
-      `<td>${st.length ? f(st[0].ttft.p50) : "–"}</td><td>${st.length ? f(st[0].user_tok_per_s) : "–"}</td>` +
+      `<td>${rec ? G(rec.level) : "Yok"}</td><td>${rec ? f(thr(rec), it ? 1 : 0) + un : "–"}</td><td>${peak ? f(thr(peak), it ? 1 : 0) + un : "–"}</td>` +
+      `<td>${st.length ? (it ? f(st[0].e2e.p50) + " (E2E)" : f(st[0].ttft.p50)) : "–"}</td><td>${st.length && !it ? f(st[0].user_tok_per_s) : "–"}</td>` +
       `<td>${(r.stages || []).reduce((a, s) => a + s.errors, 0)}</td><td>${labelText(r)}</td></tr>`;
   });
-  return table(["Test", "Model", "SLO içi kapasite", "SLO'da tok/s", "Tepe tok/s", "TTFT p50 (ms, en düşük yük)", "Kullanıcı tok/s", "Hata", "Etiketler"], rows);
+  return table(["Test", "Model", "SLO içi kapasite", "SLO'da tok/s", "Tepe tok/s", "TTFT p50 (ms, en düşük yük; embedding/rerank: E2E)", "Kullanıcı tok/s", "Hata", "Etiketler"], rows);
 }
 
 // runs of one parallel group ran at the same time: sum their tok/s at each load level that every target measured
@@ -460,12 +573,14 @@ function configBlock(run) {
     ["Endpoint", `${c.endpoint.type} → ${rs.base_url || ""}`], ["Model", rs.model || c.model], ["max_model_len", rs.max_model_len],
     ["vLLM metrics", rs.metrics_url || "yok"], ["GPU sayısı", rs.gpus || "yok"],
     ...(c.endpoint.headers && Object.keys(c.endpoint.headers).length ? [["Ek header'lar", Object.keys(c.endpoint.headers).sort().join(", ")]] : []),
-    ["Veri seti", ds.type + (ds.type === "synthetic"
+    ...(itemsRun(run) ? [["API", `${c.api} · istek başına ${itemsPer(run)} ${itemName(run)}`]] : []),
+    ["Veri seti", ds.type + (itemsRun(run) ? ` · giriş ${ds.input_tokens}±${G(ds.input_std || 0)} token / ${itemName(run)}` : ds.type === "synthetic"
       ? ` · giriş ${ds.input_tokens}±${G(ds.input_std || 0)} / çıkış ${ds.output_tokens}±${G(ds.output_std || 0)} token` + (ds.shared_prefix_tokens ? ` · ortak önek ${ds.shared_prefix_tokens}` : "")
       : ` · max çıkış ${ds.output_tokens}`)],
     ["Yük", `${ld.mode} · ` + (ld.search ? `otomatik arama ${G(ld.search.min)}–${G(ld.search.max)}, en fazla ${ld.search.max_steps} adım` + (ld.search.confirm ? " + doğrulama" : "")
       : `seviyeler ${(ld.levels || []).map(G).join(", ")}`) + ` · seviye başına ${ld.requests_per_stage} istek` + (ld.min_duration_s ? ` · en az ${G(ld.min_duration_s)} s` : "") + (ld.mode === "rate" && ld.burstiness != null ? ` · burstiness ${G(ld.burstiness)}` : "")],
-    ["ignore_eos", c.ignore_eos], ["SLO", `p95 TTFT ≤ ${G(c.slo.ttft_ms)} ms, p95 TPOT ≤ ${G(c.slo.tpot_ms)} ms`],
+    ...(itemsRun(run) ? [] : [["ignore_eos", c.ignore_eos]]),
+    ["SLO", itemsRun(run) ? `p95 E2E ≤ ${G(c.slo.e2e_ms)} ms` : `p95 TTFT ≤ ${G(c.slo.ttft_ms)} ms, p95 TPOT ≤ ${G(c.slo.tpot_ms)} ms`],
     ["Kalibrasyon", cal.tokens_per_word != null ? `${cal.tokens_per_word} token/kelime` : "–"],
     ["Etiketler", labelPairs(run).join(", ") || null], ["ibench sürümü", rs.ibench_version],
     ["İstemci", rs.client ? `${rs.client.os}/${rs.client.arch} · ${rs.client.cpus} CPU · ${rs.client.hostname}` : null],
@@ -487,14 +602,15 @@ const GLOSSARY = `
 <dt>KV cache</dt><dd>Aktif isteklerin bağlamını tutan GPU belleği. %100'e yaklaşınca yeni istekler kuyrukta bekler veya preempt edilir.</dd>
 <dt>Ağ/proxy ms</dt><dd>İstemcinin ölçtüğü ortalama TTFT ile vLLM'in kendi ortalama TTFT'si (/metrics) arasındaki fark: ağ, Route/gateway ve proxy katmanlarında geçen süre. İstemci kuyruğu hariçtir; sunucu TTFT'si yoksa boş.</dd>
 <dt>İstemci sağlığı</dt><dd>ibench sürecinin CPU kullanımı, 100 ms'lik zamanlayıcının gecikmesi ve ağ trafiği. CPU %85'in üstünde ya da gecikme p99 50 ms'nin üstünde ise sonuçlar istemci sınırlı olabilir (uyarı verilir).</dd>
+<dt>E2E, öğe/s (embedding, rerank)</dt><dd>Embedding ve rerank akışsızdır: istek gönderildikten yanıtın tamamı gelene kadar geçen süre (E2E) ölçülür, TTFT/TPOT yoktur. Öğe/s, saniyede işlenen metin (embedding) ya da doküman (rerank) sayısıdır = istek/s × istek başına öğe. SLO, p95 E2E süresine konur (slo.e2e_ms).</dd>
 <dt>TTFO</dt><dd>Reasoning modellerde ilk çıktı (düşünme dışı) token'ına kadar geçen süre.</dd>
 </dl>`;
 
 // ---------------------------------------------------------------- custom report (ibench report -f report.json)
 
 // SLO field for a TTFT/TPOT percentile, else null
-const limitKey = key => /^ttft\.p\d+$/.test(key) ? "ttft_ms" : /^tpot\.p\d+$/.test(key) ? "tpot_ms" : null;
-const limitOf = (key, slo) => limitKey(key) && slo[limitKey(key)];
+const limitKey = key => /^ttft\.p\d+$/.test(key) ? "ttft_ms" : /^tpot\.p\d+$/.test(key) ? "tpot_ms" : /^e2e\.p\d+$/.test(key) ? "e2e_ms" : null;
+const limitOf = (key, slo) => limitKey(key) && slo[limitKey(key)];     // undefined when the run has no such SLO (chat has no e2e_ms)
 const metricVal = (s, m) => num(g(s, ...m.key.split(".")));
 const emptyMetric = (runs, m) => runs.every(r => (r.stages || []).every(s => metricVal(s, m) == null));   // never measured anywhere
 
@@ -502,7 +618,7 @@ function metricCharts(runs, ms) {
   const xl = levelsOf(runs);
   return ms.filter(m => !emptyMetric(runs, m)).map(m => {          // never-measured metrics are skipped; the warning box names them
     const tr = runs.map((r, i) => { const st = stages(r); return line(st.map(s => s.level), st.map(s => metricVal(s, m)), r.name, C[i % C.length]); });
-    const lk = limitKey(m.key), ylog = m.unit === "ms" && !/^(network_ms|client\.)/.test(m.key), lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: m.unit}}, showlegend: runs.length > 1};
+    const lk0 = limitKey(m.key), lk = lk0 && runs.every(r => r.config.slo[lk0] != null) ? lk0 : null, ylog = m.unit === "ms" && !/^(network_ms|client\.)/.test(m.key), lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: m.unit}}, showlegend: runs.length > 1};
     return chart(m.label, tr, lk ? sloLines(lay, runs, lk, ylog && logAxis) : lay, {xlog: xl, ylog});
   });
 }
@@ -562,13 +678,13 @@ function planSection(runs) {
     const dot = `<span class="dot" style="background:${C[i % C.length]}"></span>`;
     if (!rec || !(rec.level > 0)) { rows.push(`<tr><td>${dot}${esc(r.name)}</td><td colspan="7">SLO'yu sağlayan yük seviyesi yok: kapasite hesaplanamaz</td></tr>`); return; }
     const n = target > 0 ? Math.ceil(target / rec.level - 1e-9) : null;
-    rows.push(`<tr><td>${dot}${esc(r.name)}</td><td>${G(rec.level)} ${unit(r)}</td><td>${f(rec.out_tok_per_s)}</td>` +
+    rows.push(`<tr><td>${dot}${esc(r.name)}</td><td>${G(rec.level)} ${unit(r)}</td><td>${itemsRun(r) ? f(rec.items_per_s, 1) + ` ${itemName(r)}/s` : f(rec.out_tok_per_s)}</td>` +
       `<td>${target > 0 ? G(target) + " " + (rate ? "istek/s" : "kullanıcı") : "–"}</td><td>${n ?? "–"}</td><td>${n == null ? "–" : n * gpr + ` (${gpr}/replika)`}</td>` +
       `<td>${n != null && cost ? f(n * gpr * cost, 2) + " " + cur : "–"}</td>` +
       `<td>${cost && rec.out_tok_per_s > 0 ? f(cost * gpr / (rec.out_tok_per_s * 3600) * 1e6, 2) + " " + cur : "–"}</td></tr>`);
   });
   if (!rows.length) return "";
-  return `<h2>Kapasite planı</h2>` + table(["Test", "Replika başına SLO kapasitesi", "SLO'da çıkış tok/s", "Hedef", "Gereken replika", "Gereken GPU", "Maliyet / saat", "1M çıkış token maliyeti"], rows) +
+  return `<h2>Kapasite planı</h2>` + table(["Test", "Replika başına SLO kapasitesi", "SLO'da çıkış tok/s (öğe/s)", "Hedef", "Gereken replika", "Gereken GPU", "Maliyet / saat", "1M çıkış token maliyeti"], rows) +
     `<div class="sub">Gereken replika = hedef / replika başına SLO kapasitesi (yukarı yuvarlanır). Maliyet = GPU saat ücreti × GPU sayısı; token maliyeti SLO noktasındaki çıkış tok/s ile hesaplanır.</div>`;
 }
 

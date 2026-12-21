@@ -364,6 +364,10 @@ func logProgress(named bool, rns ...*Runner) (stop func()) {
 
 // printStages writes the per-level table of one run (stdout of "ibench run").
 func printStages(w io.Writer, r *Run) {
+	if r.Config.itemsAPI() {
+		printItemsStages(w, r)
+		return
+	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
 	fmt.Fprintln(tw, "seviye\tistek/s\tçıkış tok/s\tTTFT p50\tTTFT p95\tTPOT p50\tTPOT p95\tgoodput\thata\t")
 	rec := recommend(r)

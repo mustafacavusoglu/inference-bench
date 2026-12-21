@@ -57,6 +57,7 @@ var reportMetrics = func() map[string]metricDef {
 	add("in_tok_per_s", "Giriş tok/s", "token / s", 0)
 	add("total_tok_per_s", "Toplam tok/s", "token / s", 0)
 	add("req_per_s", "İstek/s", "istek / s", 2)
+	add("items_per_s", "Öğe/s (embedding metni ya da rerank dokümanı)", "öğe / s", 1)
 	add("user_tok_per_s", "Kullanıcı başına tok/s", "token / s", 1)
 	add("goodput_pct", "Goodput", "%", 0)
 	add("goodput_rps", "Goodput istek/s", "istek / s", 2)

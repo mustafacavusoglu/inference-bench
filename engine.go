@@ -65,6 +65,9 @@ type DatasetCfg struct {
 	OutputTokens       int     `json:"output_tokens"`
 	OutputStd          float64 `json:"output_std"`
 	SharedPrefixTokens int     `json:"shared_prefix_tokens"`
+	// api "embeddings": texts per request. api "rerank": documents per request (embed.go).
+	BatchSize int `json:"batch_size,omitempty"`
+	Documents int `json:"documents,omitempty"`
 }
 
 type LoadCfg struct {
@@ -86,6 +89,8 @@ type LoadCfg struct {
 type SLO struct {
 	TTFTms float64 `json:"ttft_ms"`
 	TPOTms float64 `json:"tpot_ms"`
+	// E2Ems replaces TTFT/TPOT for api embeddings/rerank: p95 end-to-end time (embed.go).
+	E2Ems float64 `json:"e2e_ms,omitempty"`
 }
 
 type PromCfg struct {
@@ -115,6 +120,8 @@ type Config struct {
 	GPUs int `json:"gpus,omitempty"`
 	// Plan asks for a capacity plan (replicas, GPUs, cost) for a target load; see capacity.go.
 	Plan *PlanCfg `json:"plan,omitempty"`
+	// API: "chat" (default, streaming chat completions) | "embeddings" | "rerank" (embed.go).
+	API string `json:"api,omitempty"`
 }
 
 // parseConfig unmarshals over defaults, so omitted fields keep sensible values.
@@ -145,6 +152,7 @@ func parseConfig(b []byte) (Config, error) {
 			sc.MaxSteps = 8
 		}
 	}
+	c.applyAPIDefaults()
 	return c, c.validate()
 }
 
@@ -207,6 +215,9 @@ func (c Config) validate() error {
 		return err
 	}
 	if err := validatePlan(c); err != nil {
+		return err
+	}
+	if err := c.validateAPI(); err != nil {
 		return err
 	}
 	for _, v := range l.Levels {
@@ -288,6 +299,9 @@ type Stage struct {
 	Client        *ClientStats `json:"client"`     // load generator health during this stage
 	NetworkMs     *float64     `json:"network_ms"` // client TTFT mean - server TTFT mean (>= 0); null without server TTFT
 	sendTTFT      float64      // mean TTFT counted from the real send (not the scheduled arrival)
+	// ItemsPerS: texts (embeddings) or documents (rerank) per second; set only by api embeddings/rerank,
+	// whose stages have no ttft/tpot (embed.go). meetsSLO uses it to pick the E2E SLO.
+	ItemsPerS *float64 `json:"items_per_s,omitempty"`
 }
 
 type TSPoint struct {
@@ -1008,6 +1022,9 @@ func minT(a, b time.Time) time.Time {
 
 // meetsSLO: p95 TTFT and p95 TPOT within the SLO and at most 1% errors. recommend and load.search use it.
 func meetsSLO(s *Stage, slo SLO) bool {
+	if s.ItemsPerS != nil { // embeddings / rerank: p95 E2E ≤ slo.e2e_ms
+		return meetsSLOItems(s, slo)
+	}
 	return s.TTFT != nil && float64(s.Errors) <= 0.01*float64(s.Requests) &&
 		s.TTFT.P95 <= slo.TTFTms && (s.TPOT == nil || s.TPOT.P95 <= slo.TPOTms)
 }
@@ -1160,6 +1177,9 @@ func (rn *Runner) Run(ctx context.Context) {
 }
 
 func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time.Time) (r Result) {
+	if rn.cfg.itemsAPI() {
+		return rn.sendItems(ctx, rq, arrival)
+	}
 	body := map[string]any{"model": rn.model, "messages": rq.Messages, "max_tokens": rq.MaxTokens,
 		"stream": true, "stream_options": map[string]any{"include_usage": true}}
 	if ignoreEOS {
@@ -1332,6 +1352,9 @@ func (rn *Runner) draw(n int) int {
 }
 
 func (rn *Runner) buildPool(n int) ([]Req, error) {
+	if rn.cfg.itemsAPI() {
+		return rn.buildItemsPool(n)
+	}
 	ds := rn.cfg.Dataset
 	pool := make([]Req, 0, n)
 	switch ds.Type {
@@ -1609,6 +1632,9 @@ func maxOf(xs []float64) float64 {
 
 // calibrate measures tokens/word with two tiny requests (no tokenizer download) and checks ignore_eos support.
 func (rn *Runner) calibrate(ctx context.Context) error {
+	if rn.cfg.itemsAPI() {
+		return rn.calibrateItems(ctx)
+	}
 	mk := func(words, maxTok int) Req { return Req{[]Message{{"user", rn.words(words)}}, maxTok} }
 	r1 := rn.send(ctx, mk(100, 16), rn.ignoreEOS, time.Time{})
 	if !r1.OK && rn.ignoreEOS {
@@ -1826,7 +1852,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 		return err
 	}
 	ds := cfg.Dataset
-	if need := ds.InputTokens + ds.SharedPrefixTokens + ds.OutputTokens; maxLen != nil && ds.Type == "synthetic" && need > *maxLen {
+	if need := cfg.tokensNeeded(); maxLen != nil && ds.Type == "synthetic" && need > *maxLen {
 		rn.warn(fmt.Sprintf("Giriş+çıkış (%d) max_model_len (%d) değerini aşıyor; istekler reddedilebilir", need, *maxLen))
 	}
 
@@ -1882,7 +1908,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 			return Stage{}, ctx.Err()
 		}
 		m1 := rn.scrapeNow(ctx)
-		s := summarize(level, results, cfg.SLO)
+		s := rn.summarizeStage(level, results)
 		s.TStart, s.TEnd = round(w0.Sub(rn.t0).Seconds(), 1), round(w1.Sub(rn.t0).Seconds(), 1)
 		windows = append(windows, [2]time.Time{w0, w1})
 		var cpuMean float64

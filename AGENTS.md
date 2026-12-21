@@ -180,6 +180,18 @@ Rules for the config:
 - An object in a target is merged with the shared object field by field. Example: a target with `"slo": {"ttft_ms": 1500}` keeps `slo.tpot_ms` from the top level. A list, for example `load.levels`, is replaced.
 - A target with `load.search` replaces the shared `load.levels`, and a target with `load.levels` replaces the shared `load.search`. Each target searches independently.
 
+## Procedure: measure an embedding or rerank model
+
+Use this procedure when the user wants to size a RAG embedding or reranker model (vLLM). Ask the user which kind it is. Do not guess `api`.
+
+1. Copy `embeddings.example.json` to `/tmp/config.json`. Set `api` to `"embeddings"` or `"rerank"`.
+2. Set `dataset.input_tokens` (length of one text or document) and `dataset.batch_size` (embeddings: texts per request) or `dataset.documents` (rerank: documents per request). Use the values from the user. Defaults: batch 1, 16 documents.
+3. Set `slo.e2e_ms` (p95 end-to-end time, default 1000 ms). Tell the user when you used the default. `slo.ttft_ms` and `slo.tpot_ms` are not used.
+4. Run the short test run and the full run as for chat (steps 3 and 4 above).
+5. The table has the columns `seviye`, `istek/s`, `öğe/s` (items per second: texts or documents), `giriş tok/s`, `E2E p50/p95/p99`, `goodput`, `hata`. There is no TTFT and TPOT. Report: the SLO capacity (load level), `öğe/s` at that level, the highest `öğe/s` and `E2E p95` at the SLO capacity.
+
+Notes: the answer is not streamed, so only E2E exists (`ttft`, `tpot`, `itl` are `null`). A response with the wrong item count (not `batch_size` embeddings, not `documents` results) is a failed request. `dataset.type` must be `synthetic`. `ignore_eos` and `output_tokens` have no effect. The chat calibration is skipped; the token/word ratio comes from `usage` (1.3 if the server sends none).
+
 ## Capacity search
 
 Use `load.search` when the user asks "how much load can this endpoint take in the SLO?" and gives no levels.
@@ -264,6 +276,10 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `ignore_eos` | `true` | Makes each output have exactly `output_tokens` tokens (vLLM). If the server refuses this parameter, `ibench` disables it and gives a warning. |
 | `slo.ttft_ms` | 2000 | SLO for p95 time to first token |
 | `slo.tpot_ms` | 100 | SLO for p95 time per output token |
+| `api` | `chat` | `chat` (streaming chat completions), `embeddings` (`POST /v1/embeddings`) or `rerank` (`POST /v1/rerank`). Set it yourself; there is no auto-detection. See [Procedure: measure an embedding or rerank model](#procedure-measure-an-embedding-or-rerank-model). |
+| `dataset.batch_size` | 1 | `api: embeddings`: texts in one request, each `dataset.input_tokens` long |
+| `dataset.documents` | 16 | `api: rerank`: documents in one request, each `dataset.input_tokens` long |
+| `slo.e2e_ms` | 1000 (only for `embeddings` and `rerank`) | SLO for p95 end-to-end time. It replaces `slo.ttft_ms` and `slo.tpot_ms` for these kinds. |
 | `endpoint.verify_tls` | `true` | Set `false` for a self-signed certificate |
 | `endpoint.headers` | none | Extra HTTP headers, `{"Name": "value"}`. `${VAR}` is read from the environment. |
 | `endpoint.metrics_url` | `<endpoint>/metrics` | vLLM metrics URL |
@@ -299,6 +315,7 @@ The run file is JSON. These are the fields that you need:
 | `stages[].requests`, `stages[].ok`, `stages[].errors` | Request counts. These do not include the warmup requests. |
 | `stages[].warmup_requests` | In `concurrency` mode: the first request of each concurrent request. These are not in the latency numbers. |
 | `stages[].out_tok_per_s` | Output tokens per second |
+| `stages[].items_per_s` | Only for `api` `embeddings` / `rerank`: texts or documents per second. For these kinds `ttft`, `tpot`, `itl` are `null`, `out_tok_per_s` is 0, and `in_tok_per_s` is the input tokens per second from `usage`. The SLO is `slo.e2e_ms` on `e2e.p95`. |
 | `stages[].ttft`, `stages[].tpot`, `stages[].e2e` | Objects with `mean`, `min`, `max`, `p50`, `p90`, `p95`, `p99`. Unit: ms. These are `null` if all requests failed. In `rate` mode, TTFT and E2E start at the scheduled send time. Thus they include the wait in `stages[].client_queue`. |
 | `stages[].goodput_pct` | Percentage of requests in the SLO |
 | `stages[].error_samples` | The most frequent error texts with their counts |
@@ -438,6 +455,7 @@ The form builds a group like this: no top-level `endpoint` (a shared `api_key` w
 ## If you change the code
 
 - Use only the Go standard library. Do not add a dependency.
+- The embeddings and rerank benchmark is in `embed.go` (config helpers, request, validation, calibration, summary, CLI table). `engine.go` only has small hooks (`send`, `buildPool`, `calibrate`, `runLevel`, `meetsSLO`). A stage with `items_per_s` uses the E2E SLO; `recommend()` in `web/report.html` has the same rule as `meetsSLO()` in `engine.go`. Keep both in step. New code must not assume that `stage.ttft` is not `null`.
 - Capacity plan maths is in `capacity.go` and in `planSection()` in `web/report.html`. Keep both in step. The CLI gates and the CSV export are in `compare.go`.
 - `go vet ./...` and `go test ./...` must pass. The tests use the mock server. They need no GPU and no network.
 - Text that the user sees (web interface, report, command output) is Turkish.

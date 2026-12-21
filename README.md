@@ -33,6 +33,7 @@ Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölç
 - [Sunucu parametre sweep'i](#sunucu-parametre-sweepi)
 - [Endpoint tipleri](#endpoint-tipleri)
 - [Yük ve prompt ayarları](#yük-ve-prompt-ayarları)
+- [Embedding ve rerank ölçümü](#embedding-ve-rerank-ölçümü)
 - [Metrikler ve ölçüm yöntemi](#metrikler-ve-ölçüm-yöntemi)
 - [Rapor](#rapor)
 - [Config örneği](#config-örneği)
@@ -318,6 +319,25 @@ API gateway, tenant ayrımı, özel auth header'ı (`X-Api-Key`, `api-key` gibi)
 - Custom JSONL yükleme: satır başına `{"prompt": "...", "max_tokens": 256}` veya `{"messages": [...]}`.
 
 `ignore_eos` + `min_tokens` çıktı uzunluğunu sabitler. Endpoint bunları reddederse uyarı verilip otomatik kapatılır.
+
+## Embedding ve rerank ölçümü
+
+RAG için embedding ve reranker modelleri de vLLM'de sunulur. `"api": "embeddings"` ya da `"api": "rerank"` yazarsanız `ibench` sohbet yerine bu uçları ölçer (varsayılan `"api": "chat"`). Örnek config: `embeddings.example.json`. `api` değerini kendiniz yazarsınız, otomatik algılanmaz.
+
+| `api` | İstek | İstek başına öğe | Ayar |
+|---|---|---|---|
+| `embeddings` | `POST /v1/embeddings` `{model, input: [metinler]}` | `dataset.batch_size` metin (varsayılan 1) | Her metin `dataset.input_tokens` uzunluğunda |
+| `rerank` | `POST /v1/rerank` `{model, query, documents: [...]}` | `dataset.documents` doküman (varsayılan 16) | Her doküman `dataset.input_tokens` uzunluğunda; sorgu kısa (en çok 32 token) |
+
+- Yanıt akışsızdır: yalnızca uçtan uca süre (E2E) ölçülür. TTFT, TPOT ve ITL yoktur (run dosyasında `null`). Throughput: istek/s, **öğe/s** (`stages[].items_per_s`, metin ya da doküman) ve giriş token/s (`usage.prompt_tokens`; rerank'te `usage.total_tokens`, yoksa boş).
+- **SLO** `slo.e2e_ms` (varsayılan 1000): p95 E2E bu değerin altında ve hata en çok %1 ise seviye SLO içindedir. `slo.ttft_ms` / `slo.tpot_ms` bu türlerde kullanılmaz. Rapor, `ibench compare`, `-fail-under`, kapasite planı ve `load.search` aynı kuralı kullanır.
+- Yanıt doğrulanır: `data[].embedding` boş olmayan sayı dizileri ve sayısı `batch_size`'a eşit olmalı; rerank'te `results[]` sayısı `documents`'a eşit, `index` değerleri geçerli ve tekrarsız olmalı. Uyuşmazlık hatalı istek sayılır.
+- Her metin/doküman rastgele kelimelerle başlar (nonce), böylece prefix cache işi atlayamaz. `dataset.type` yalnızca `synthetic` olabilir. `ignore_eos`, `output_tokens` ve `shared_prefix_tokens` bu türlerde etkisizdir.
+- Kalibrasyon: sohbet kalibrasyonu (`max_tokens`, `ignore_eos`) atlanır. İki küçük embedding/rerank isteğinin `usage` değerinden token/kelime oranı bulunur; usage yoksa 1.3 varsayılır ve uyarı verilir.
+- Rapor: KPI'lar (SLO içi kapasite, SLO'da öğe/s, tepe öğe/s, tek kullanıcı E2E p50), öğe/s, E2E p50/p95/p99 (SLO çizgisiyle), goodput ve E2E dağılımı grafikleri, seviye tablosu. TTFT/TPOT/ITL grafikleri yoktur. CLI tablosunda `öğe/s` ve `E2E` sütunları vardır.
+- `ibench compare` iki run'ın `api` türü farklıysa karşılaştırmaz (çıkış kodu 2). Özel raporda `items_per_s` metriği kullanılabilir.
+- Web arayüzünde "API türü" seçimi (Sohbet / Embedding / Rerank) batch/doküman sayısını ve E2E SLO alanını açar.
+- `ibench mock` bu uçları da sunar: gecikme batch boyutu ve yükle artar.
 
 ## Metrikler ve ölçüm yöntemi
 
@@ -707,7 +727,8 @@ Hepsi `ibench mock` demo verisidir.
 - `server_ui.go`: arayüzün geçmiş listesi (arama, sayfalama, önbellek), indirme, içe aktarma ve özel rapor uçları
 - `report.go`: HTML rapor
 - `capacity.go`: kapasite planı (replika, GPU, maliyet); `compare.go`: `ibench compare`, `-fail-under`, CSV dışa aktarma
-- `mock.go`: sahte vLLM sunucusu
+- `mock.go`, `mock_pooled.go`: sahte vLLM sunucusu (sohbet; embedding ve rerank)
+- `embed.go`: embedding ve rerank ölçümü (`api`), `embeddings.example.json`: örnek config
 - `multi.go`: çok hedefli ölçüm (`targets`), `multi.example.json`: örnek config
 - `search.go`: otomatik kapasite araması (`load.search`), `search.example.json`: örnek config
 - `sweep.go`: sunucu parametre sweep'i (`ibench sweep`), `sweep.example.json`: örnek config

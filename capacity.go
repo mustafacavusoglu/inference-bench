@@ -45,6 +45,7 @@ type PlanRow struct {
 	Target         float64  `json:"target"`
 	CapLevel       *float64 `json:"capacity_per_replica"` // SLO capacity of one replica; nil = no level met the SLO
 	TokPerS        *float64 `json:"out_tok_per_s_at_slo"`
+	ItemsPerS      *float64 `json:"items_per_s_at_slo,omitempty"` // embeddings / rerank: texts or documents per second
 	Replicas       *int     `json:"replicas"`
 	GPUsPerReplica int      `json:"gpus_per_replica"`
 	GPUs           *int     `json:"gpus"`
@@ -81,6 +82,9 @@ func planFor(r *Run, p PlanCfg) PlanRow {
 		return row
 	}
 	row.CapLevel, row.TokPerS = pf(rec.Level), pf(rec.OutTokPerS)
+	if rec.ItemsPerS != nil {
+		row.ItemsPerS = pf(*rec.ItemsPerS)
+	}
 	if rec.OutTokPerS > 0 && p.GPUHourCost > 0 {
 		row.CostPer1MTok = pf(p.GPUHourCost * float64(row.GPUsPerReplica) / (rec.OutTokPerS * 3600) * 1e6)
 	}
@@ -116,7 +120,11 @@ func printPlan(w io.Writer, r *Run, override *PlanCfg) {
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(tw, "  replika başına SLO kapasitesi\t%g %s\n", *row.CapLevel, row.Unit)
-	fmt.Fprintf(tw, "  SLO'da çıkış tok/s\t%.0f\n", *row.TokPerS)
+	if row.ItemsPerS != nil {
+		fmt.Fprintf(tw, "  SLO'da öğe/s\t%.1f\n", *row.ItemsPerS)
+	} else {
+		fmt.Fprintf(tw, "  SLO'da çıkış tok/s\t%.0f\n", *row.TokPerS)
+	}
 	if row.Replicas != nil {
 		fmt.Fprintf(tw, "  hedef\t%g %s\n", row.Target, row.Unit)
 		fmt.Fprintf(tw, "  gereken replika\t%d\n", *row.Replicas)

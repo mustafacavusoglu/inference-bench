@@ -119,14 +119,20 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
 
   <h2 style="margin-top:14px">Veri seti</h2>
   <div class="row">
-    <div class="f"><label for="ds_type">Tür</label>
+    <div class="f"><label for="api">API türü</label>
+      <select id="api"><option value="chat">Sohbet</option><option value="embeddings">Embedding</option><option value="rerank">Rerank</option></select></div>
+    <div class="f" data-api="embeddings"><label for="batch">Batch boyutu (istek başına metin)</label><input type="number" id="batch" value="1" min="1"></div>
+    <div class="f" data-api="rerank"><label for="docs">İstek başına doküman</label><input type="number" id="docs" value="16" min="1"></div>
+  </div>
+  <div class="row">
+    <div class="f" data-chat><label for="ds_type">Tür</label>
       <select id="ds_type"><option value="synthetic">Sentetik</option><option value="sharegpt">ShareGPT</option><option value="custom">Özel (.jsonl)</option></select></div>
-    <div class="f" data-ds="synthetic"><label for="preset">Hazır profil</label>
+    <div class="f" data-ds="synthetic" data-chat><label for="preset">Hazır profil</label>
       <select id="preset"><option value="">Seçin…</option><option value="512,256">Sohbet (512/256)</option><option value="2048,256">RAG (2048/256)</option><option value="4096,512">Özet (4096/512)</option><option value="1024,1024">Kod (1024/1024)</option><option value="8192,256">Uzun bağlam (8192/256)</option></select></div>
   </div>
   <div class="row">
     <div class="f" data-ds="synthetic"><label for="in_tok">Girdi token</label><input type="number" id="in_tok" value="512" min="1"></div>
-    <div class="f"><label for="out_tok" id="out_lbl">Çıktı token</label><input type="number" id="out_tok" value="256" min="1"></div>
+    <div class="f" data-chat><label for="out_tok" id="out_lbl">Çıktı token</label><input type="number" id="out_tok" value="256" min="1"></div>
   </div>
   <div class="row" data-ds="custom">
     <div class="f"><label for="ds_custom">Yüklü veri setleri</label><select id="ds_custom"></select></div>
@@ -145,7 +151,7 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
     <div class="f" data-mode="rate"><label for="maxc">Maks. eşzamanlılık</label><input type="number" id="maxc" value="256" min="1"></div>
     <div class="f" data-mode="rate"><label for="burst">Burstiness (1 = Poisson)</label><input type="number" id="burst" value="1" step="0.1" min="0.1"></div>
   </div>
-  <div class="row"><div class="f chk"><input type="checkbox" id="ignore_eos" checked><label for="ignore_eos">Çıkış uzunluğunu sabitle (ignore_eos)</label></div></div>
+  <div class="row" data-chat><div class="f chk"><input type="checkbox" id="ignore_eos" checked><label for="ignore_eos">Çıkış uzunluğunu sabitle (ignore_eos)</label></div></div>
 
   <details>
     <summary>Gelişmiş</summary>
@@ -157,12 +163,13 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
     </div>
     <div class="row">
       <div class="f" data-ds="synthetic"><label for="in_std">Girdi std</label><input type="number" id="in_std" value="0" min="0"></div>
-      <div class="f" data-ds="synthetic"><label for="out_std">Çıktı std</label><input type="number" id="out_std" value="0" min="0"></div>
-      <div class="f" data-ds="synthetic"><label for="prefix">Ortak prefix token (prefix cache)</label><input type="number" id="prefix" value="0" min="0"></div>
+      <div class="f" data-ds="synthetic" data-chat><label for="out_std">Çıktı std</label><input type="number" id="out_std" value="0" min="0"></div>
+      <div class="f" data-ds="synthetic" data-chat><label for="prefix">Ortak prefix token (prefix cache)</label><input type="number" id="prefix" value="0" min="0"></div>
     </div>
     <div class="row">
-      <div class="f"><label for="slo_ttft">SLO: TTFT (ms)</label><input type="number" id="slo_ttft" value="2000" min="0"></div>
-      <div class="f"><label for="slo_tpot">SLO: TPOT (ms)</label><input type="number" id="slo_tpot" value="100" min="0"></div>
+      <div class="f" data-chat><label for="slo_ttft">SLO: TTFT (ms)</label><input type="number" id="slo_ttft" value="2000" min="0"></div>
+      <div class="f" data-chat><label for="slo_tpot">SLO: TPOT (ms)</label><input type="number" id="slo_tpot" value="100" min="0"></div>
+      <div class="f" data-api="embeddings,rerank"><label for="slo_e2e">SLO: E2E p95 (ms)</label><input type="number" id="slo_e2e" value="1000" min="1"></div>
     </div>
     <div class="row">
       <div class="f chk full"><input type="checkbox" id="prom_en" checked><label for="prom_en">GPU telemetrisi (OpenShift monitoring / DCGM)</label></div>
@@ -272,16 +279,17 @@ const HINTS = {
 };
 const radio = () => $('mode_r').checked ? 'rate' : 'concurrency';
 function vis(){
-  const ep = $('ep_type').value, mode = radio(), ds = $('ds_type').value, grp = !!document.querySelector('#tgtRows .tgt');
-  document.querySelectorAll('[data-ep],[data-mode],[data-ds],[data-grp]').forEach(el => {
-    const d = el.dataset;
-    el.hidden = (d.ep && !d.ep.split(',').includes(ep)) || (d.mode && d.mode !== mode) || (d.ds && d.ds !== ds) || ('grp' in d && !grp);
+  const ep = $('ep_type').value, mode = radio(), ds = $('ds_type').value, api = $('api').value, grp = !!document.querySelector('#tgtRows .tgt');
+  document.querySelectorAll('[data-ep],[data-mode],[data-ds],[data-grp],[data-api],[data-chat]').forEach(el => {
+    const d = el.dataset;   // data-chat: only for api "chat"; data-api="a,b": only for those api kinds
+    el.hidden = (d.ep && !d.ep.split(',').includes(ep)) || (d.mode && d.mode !== mode) || (d.ds && d.ds !== ds) || ('grp' in d && !grp) ||
+      (d.api && !d.api.split(',').includes(api)) || ('chat' in d && api !== 'chat');
   });
   $('ep_hint').textContent = HINTS[ep];
   $('lv_lbl').textContent = mode === 'rate' ? 'Seviyeler: istek/s (virgülle, ondalık olabilir)' : 'Seviyeler: eşzamanlı istek (virgülle)';
   $('out_lbl').textContent = ds === 'synthetic' ? 'Çıktı token' : 'Çıktı token (max_tokens üst sınırı)';
 }
-['ep_type','ds_type','mode_c','mode_r'].forEach(id => $(id).addEventListener('change', vis));
+['ep_type','ds_type','api','mode_c','mode_r'].forEach(id => $(id).addEventListener('change', vis));
 $('preset').onchange = e => { if (e.target.value) { [$('in_tok').value, $('out_tok').value] = e.target.value.split(','); } };
 
 function parseHeaders(text){
@@ -342,18 +350,20 @@ function shared(){
   const rate = radio() === 'rate';
   const levels = $('levels').value.split(/[,\s]+/).filter(Boolean).map(Number);
   if (!levels.length || levels.some(x => !isFinite(x) || x <= 0)) throw new Error('Seviyeler geçerli pozitif sayılar olmalı (örn. 1,2,4,8).');
-  const ds = $('ds_type').value;
+  const api = $('api').value, items = api !== 'chat', ds = items ? 'synthetic' : $('ds_type').value;
   if (ds === 'custom' && !$('ds_custom').value) throw new Error('Özel veri seti seçin veya yükleyin.');
   return {
     labels: labels(),
     dataset: {type: ds, custom_name: ds === 'custom' ? $('ds_custom').value : '',
       input_tokens: num('in_tok', 512), input_std: num('in_std', 0), output_tokens: num('out_tok', 256), output_std: num('out_std', 0),
-      shared_prefix_tokens: num('prefix', 0)},
+      shared_prefix_tokens: num('prefix', 0),
+      ...(api === 'embeddings' ? {batch_size: num('batch', 1)} : {}), ...(api === 'rerank' ? {documents: num('docs', 16)} : {})},
+    ...(items ? {api} : {}),
     load: {mode: rate ? 'rate' : 'concurrency', levels: rate ? levels : levels.map(Math.round),
       requests_per_stage: num('reqs', 100), max_concurrency: num('maxc', 256), burstiness: num('burst', 1),
       warmup: num('warmup', 4), timeout_s: num('timeout', 300)},
     ignore_eos: $('ignore_eos').checked,
-    slo: {ttft_ms: num('slo_ttft', 2000), tpot_ms: num('slo_tpot', 100)},
+    slo: items ? {e2e_ms: num('slo_e2e', 1000)} : {ttft_ms: num('slo_ttft', 2000), tpot_ms: num('slo_tpot', 100)},
     prometheus: {enabled: $('prom_en').checked, url: $('prom_url').value.trim(), gpu_selector: $('prom_sel').value.trim()},
     local_gpu: $('local_gpu').checked
   };
@@ -509,8 +519,12 @@ function renderRun(r){
   const p = r.progress || {}, cfg = r.config || {}, slo = cfg.slo || {}, st = r.stages || [];
   const running = r.status === 'running';
   let pct = r.status === 'done' ? 100 : p.total ? Math.min(100, (st.length + (p.of ? (p.done || 0) / p.of : 0)) / p.total * 100) : 0;
+  const items = cfg.api === 'embeddings' || cfg.api === 'rerank';   // no TTFT/TPOT: items/s and E2E
   const rows = st.map(s => {
     const g = (o, k) => o ? o[k] : null, sv = s.server, gp = s.gpu;
+    if (items) return `<tr><td>${esc(s.level)}</td><td>${fmt(s.req_per_s, 2)}</td><td>${fmt(s.items_per_s, 1)}</td><td>${fmt(s.in_tok_per_s)}</td>
+      <td>${fmt(g(s.e2e,'p50'))}</td><td class="${SLOW(g(s.e2e,'p95'), slo.e2e_ms) ? 'bad' : ''}">${fmt(g(s.e2e,'p95'))}</td><td>${fmt(g(s.e2e,'p99'))}</td>
+      <td>${fmt(s.goodput_pct, 1)}</td><td class="${s.errors ? 'bad' : ''}">${fmt(s.errors)}</td><td>${fmt(g(gp,'util_mean'), 0)}</td></tr>`;
     return `<tr><td>${esc(s.level)}</td><td>${fmt(s.req_per_s, 2)}</td><td>${fmt(s.out_tok_per_s, 1)}</td>
       <td>${fmt(g(s.ttft,'p50'))}</td><td class="${SLOW(g(s.ttft,'p95'), slo.ttft_ms) ? 'bad' : ''}">${fmt(g(s.ttft,'p95'))}</td>
       <td>${fmt(g(s.tpot,'p50'), 1)}</td><td class="${SLOW(g(s.tpot,'p95'), slo.tpot_ms) ? 'bad' : ''}">${fmt(g(s.tpot,'p95'), 1)}</td>
@@ -530,7 +544,8 @@ function renderRun(r){
     ${(r.warnings || []).map(w => `<div class="msg warn">${esc(w)}</div>`).join('')}
     ${r.error ? `<div class="msg err">${esc(r.error)}</div>` : ''}
     <div id="chart" ${st.length ? '' : 'hidden'}></div>
-    ${st.length ? `<div class="tbl" style="margin-top:10px"><table><thead><tr><th>Seviye</th><th>İstek/s</th><th>Çıkış tok/s</th><th>TTFT p50</th><th>TTFT p95</th><th>TPOT p50</th><th>TPOT p95</th><th>E2E p95</th><th>Goodput %</th><th>Hata</th><th>KV max %</th><th>GPU %</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${st.length && items ? `<div class="tbl" style="margin-top:10px"><table><thead><tr><th>Seviye</th><th>İstek/s</th><th>Öğe/s</th><th>Giriş tok/s</th><th>E2E p50</th><th>E2E p95</th><th>E2E p99</th><th>Goodput %</th><th>Hata</th><th>GPU %</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="hint">Süreler ms. Kırmızı: SLO aşıldı (E2E p95 ${fmt(slo.e2e_ms)} ms). Öğe = embedding metni ya da rerank dokümanı.</div>` : st.length ? `<div class="tbl" style="margin-top:10px"><table><thead><tr><th>Seviye</th><th>İstek/s</th><th>Çıkış tok/s</th><th>TTFT p50</th><th>TTFT p95</th><th>TPOT p50</th><th>TPOT p95</th><th>E2E p95</th><th>Goodput %</th><th>Hata</th><th>KV max %</th><th>GPU %</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="hint">Süreler ms. Kırmızı: SLO aşıldı (TTFT ${fmt(slo.ttft_ms)} ms, TPOT ${fmt(slo.tpot_ms)} ms).</div>` : ''}`;
   const sb = $('stop');
   if (sb) sb.onclick = async () => { sb.disabled = true; try { await api(`/api/runs/${encodeURIComponent(r.id)}/stop`, {method:'POST'}); } catch(e){ alert(e.message); } loadRun(r.id); };
@@ -551,17 +566,18 @@ function drawChart(){
   const el = $('chart'), st = lastRun && lastRun.stages;
   if (!el || !st || !st.length || !window.Plotly) return;
   const fg = cssv('--fg'), grid = cssv('--grid'), c1 = cssv('--accent'), c2 = cssv('--warn');
-  const x = st.map(s => s.level);
+  const x = st.map(s => s.level), items = lastRun.config.api === 'embeddings' || lastRun.config.api === 'rerank';
   const ax = extra => Object.assign({gridcolor: grid, zerolinecolor: grid, linecolor: grid, tickfont: {color: fg}}, extra);
   // two stacked panels sharing x (no dual axis)
+  const lat = items ? {name: 'E2E p95 (ms)', y: st.map(s => s.e2e && s.e2e.p95), lim: lastRun.config.slo.e2e_ms} : {name: 'TTFT p95 (ms)', y: st.map(s => s.ttft && s.ttft.p95), lim: lastRun.config.slo.ttft_ms};
   Plotly.react(el, [
-    {x, y: st.map(s => s.out_tok_per_s), type: 'scatter', mode: 'lines+markers', name: 'Çıkış tok/s', line: {color: c1, width: 2}, marker: {size: 8}},
-    {x, y: st.map(s => s.ttft && s.ttft.p95), type: 'scatter', mode: 'lines+markers', name: 'TTFT p95 (ms)', xaxis: 'x2', yaxis: 'y2', line: {color: c2, width: 2}, marker: {size: 8}}
+    {x, y: st.map(s => items ? s.items_per_s : s.out_tok_per_s), type: 'scatter', mode: 'lines+markers', name: items ? 'Öğe/s' : 'Çıkış tok/s', line: {color: c1, width: 2}, marker: {size: 8}},
+    {x, y: lat.y, type: 'scatter', mode: 'lines+markers', name: lat.name, xaxis: 'x2', yaxis: 'y2', line: {color: c2, width: 2}, marker: {size: 8}}
   ], {
     paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: {color: fg, size: 12}, height: 360,
     margin: {l: 60, r: 16, t: 10, b: 50}, legend: {orientation: 'h', y: 1.08},     xaxis: ax({type: 'category', anchor: 'y', showticklabels: false}), xaxis2: ax({title: 'Seviye', type: 'category', anchor: 'y2', matches: 'x'}),
-    yaxis: ax({title: 'tok/s', rangemode: 'tozero', domain: [0.56, 1]}), yaxis2: ax({title: 'TTFT p95 ms', rangemode: 'tozero', domain: [0, 0.44]}),
-    shapes: [{type: 'line', xref: 'x2 domain', x0: 0, x1: 1, yref: 'y2', y0: lastRun.config.slo.ttft_ms, y1: lastRun.config.slo.ttft_ms, line: {color: c2, dash: 'dash', width: 1}}]
+    yaxis: ax({title: items ? 'öğe/s' : 'tok/s', rangemode: 'tozero', domain: [0.56, 1]}), yaxis2: ax({title: items ? 'E2E p95 ms' : 'TTFT p95 ms', rangemode: 'tozero', domain: [0, 0.44]}),
+    shapes: [{type: 'line', xref: 'x2 domain', x0: 0, x1: 1, yref: 'y2', y0: lat.lim, y1: lat.lim, line: {color: c2, dash: 'dash', width: 1}}]
   }, {displayModeBar: false, responsive: true});
 }
 
@@ -658,7 +674,8 @@ function fillForm(c){
   set('levels', (l.levels || []).join(',')); set('reqs', l.requests_per_stage); set('maxc', l.max_concurrency); set('burst', l.burstiness);
   set('warmup', l.warmup); set('timeout', l.timeout_s);
   $('ignore_eos').checked = c.ignore_eos !== false;
-  set('slo_ttft', s.ttft_ms); set('slo_tpot', s.tpot_ms);
+  set('slo_ttft', s.ttft_ms); set('slo_tpot', s.tpot_ms); set('slo_e2e', s.e2e_ms);
+  set('api', c.api || 'chat'); set('batch', d.batch_size); set('docs', d.documents);
   $('prom_en').checked = p.enabled !== false; set('prom_url', p.url || ''); set('prom_sel', p.gpu_selector || '');
   $('local_gpu').checked = c.local_gpu !== false;
   vis();
