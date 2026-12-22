@@ -335,3 +335,12 @@ func TestRunawayStreamStops(t *testing.T) {
 		t.Fatalf("ok=%v err=%q itl=%d", r.OK, r.Err, len(r.ITL))
 	}
 }
+
+func TestLoadRunFileSizeCap(t *testing.T) {
+	if _, err := os.Stat("/dev/zero"); err != nil {
+		t.Skip("no /dev/zero")
+	}
+	if _, err := loadRunFile("/dev/zero"); err == nil || !strings.Contains(err.Error(), "MB") {
+		t.Fatal("an endless file must be refused:", err)
+	}
+}

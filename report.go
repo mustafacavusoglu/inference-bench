@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -127,9 +128,17 @@ func (r *specRun) UnmarshalJSON(b []byte) error {
 // loadRunFile reads one run file through the typed Run (like the server does), so a hand-written file
 // cannot put markup into numeric fields; the report only ever sees what Run marshals.
 func loadRunFile(path string) ([]byte, error) {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, importLimit+1)) // /dev/zero or a huge file must not fill the memory
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > importLimit {
+		return nil, fmt.Errorf("%s: run dosyası %d MB'tan büyük", path, importLimit>>20)
 	}
 	r, err := parseRunBytes(b, path)
 	if err != nil {

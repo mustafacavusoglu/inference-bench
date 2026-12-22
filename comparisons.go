@@ -238,7 +238,8 @@ func runComparisons(w io.Writer, dir string, cs []Comparison, done map[string][]
 		}
 		if c.Baseline != "" {
 			cr.Gate = gateComparison(w, c, runs, cr.Members)
-			gateFailed = gateFailed || len(cr.Gate.Failed) > 0
+			// an unchecked gate (baseline not done, e.g. skipped in an input sweep) must not pass a CI run
+			gateFailed = gateFailed || len(cr.Gate.Failed) > 0 || cr.Gate.Note != ""
 		}
 		res = append(res, cr)
 	}
@@ -249,7 +250,7 @@ func runComparisons(w io.Writer, dir string, cs []Comparison, done map[string][]
 func gateComparison(w io.Writer, c Comparison, runs map[string][]byte, members []string) *ComparisonGate {
 	g := &ComparisonGate{Baseline: c.Baseline, MaxDrop: *c.MaxDrop, Failed: []string{}}
 	if !slices.Contains(members, c.Baseline) {
-		g.Note = "baseline tamamlanmadı, eşik kontrol edilmedi"
+		g.Note = "baseline tamamlanmadı, eşik kontrol edilemedi (gerileme kontrolü başarısız sayıldı)"
 		log.Printf("karşılaştırma %q: %s", c.Name, g.Note)
 		return g
 	}
