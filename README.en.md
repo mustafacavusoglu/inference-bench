@@ -777,6 +777,16 @@ What AIPerf has that we do not: trace replay, multi-turn conversations, multimod
 
 All are demo data from `ibench mock`.
 
+Three models measured with one config and compared with `comparisons` (see `comparisons.example.json`):
+
+![Comparison: Llama vs Qwen](docs/screenshots/compare-llama-qwen.png)
+
+![Comparison: chosen metrics only](docs/screenshots/compare-custom-metrics.png)
+
+![Comparison: an older run file as baseline](docs/screenshots/compare-baseline.png)
+
+![UI: comparison links in the history](docs/screenshots/ui-comparison-links.png)
+
 **Web UI**
 
 ![Web UI](docs/screenshots/ui.png)

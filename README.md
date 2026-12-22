@@ -760,6 +760,16 @@ AIPerf'te olup bizde olmayanlar: trace replay, multi-turn konuşmalar, multimoda
 
 Hepsi `ibench mock` demo verisidir.
 
+Tek config'le üç model ölçülüp `comparisons` ile karşılaştırıldı (örnek config: `comparisons.example.json`):
+
+![Karşılaştırma: Llama ↔ Qwen](docs/screenshots/compare-llama-qwen.png)
+
+![Karşılaştırma: yalnız seçilen metrikler](docs/screenshots/compare-custom-metrics.png)
+
+![Karşılaştırma: eski sonuç dosyası baseline](docs/screenshots/compare-baseline.png)
+
+![Arayüz: geçmişte karşılaştırma bağlantıları](docs/screenshots/ui-comparison-links.png)
+
 **Web arayüzü**
 
 ![Web arayüzü](docs/screenshots/ui.png)
