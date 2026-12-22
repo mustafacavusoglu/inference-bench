@@ -191,8 +191,29 @@ One config file can measure several targets (models / endpoints). The shared set
 - `"parallel": false` (default): the targets run one after another. `"parallel": true`: all run at the same time, to see how targets on shared GPUs or behind one gateway affect each other and what the total capacity is. The client CPU and network are shared too; every run file gets a warning.
 - `-o` is a directory (default `multi-<id>/`). It gets `<target-name>.json` per target (a normal run file; the `group` field holds the group id, the mode and the target names), `summary.json` (per target: status, SLO capacity, tok/s at that level, peak tok/s, error count) and `comparison.html` (the comparison report). `-html` is not used in this mode.
 - The report of a parallel group says "aynı anda koşuldu" (ran at the same time) in the subtitle and shows the total output tok/s of all targets at each load level (when the levels match).
-- Exit code: `0` only if all targets are `done`, `1` if a target failed or was stopped, `2` for an invalid config, `3` if a target is under the `-fail-under` limit (all targets `done`). Ctrl+C stops all targets; targets that did not start are saved as `stopped`.
+- Exit code: `0` only if all targets are `done`, `1` if a target failed or was stopped, `2` for an invalid config, `3` if a target is under the `-fail-under` limit or a comparison member fell more than `max_drop` below its `baseline` (all targets `done`). Ctrl+C stops all targets; targets that did not start are saved as `stopped`.
 - `ibench serve`: `POST /api/runs` accepts the same config. Each target becomes its own stored run (id `<group>-1`, `<group>-2`, ...); waiting targets show as "sırada" (queued) in the history. No new test can start until the group is done; stopping any run of the group stops the whole group. `IBENCH_NAMESPACES` is checked for every target. The history shows the group name and a "Grubu karşılaştır" (compare group) link. The UI form can start a group too (next section).
+
+### Named comparisons (`comparisons`)
+
+The same config can measure the models and then write several named comparison reports between chosen models (example: `comparisons.example.json`):
+
+```json
+"comparisons": [
+  { "name": "Llama ↔ Qwen", "targets": ["llama-8b", "qwen-7b"] },
+  { "name": "Gecikme", "targets": ["llama-8b", "qwen-7b", "mistral-7b"], "metrics": ["ttft.p95", "tpot.p95"], "sections": ["summary", "charts", "table"] },
+  { "name": "Llama: geçen ay ↔ bugün", "targets": ["llama-8b"], "files": ["results/llama-kasim.json"], "baseline": "results/llama-kasim.json", "max_drop": 10 }
+]
+```
+
+- 1–16 comparisons. `name` is required, at most 100 characters, unique; it is the report title.
+- `targets`: names of entries in `targets[]` (exact; a target without a name is `hedef-N`, an input-length sweep gives `giriş 8192`). `files`: older run files (CLI only; a relative path is relative to the config file's directory). Members in total (targets + files): 2–8, no repeats.
+- `metrics`, `sections`, `plan`: the same fields and the same validation as `report.json`.
+- `baseline`: one member (a target name or one of the comparison's files). Every other member is compared with it like `ibench compare`; if the SLO capacity or the tok/s at the SLO fell more than `max_drop` % (default 10), the exit code is 3 (only when nothing else failed; same precedence as `-fail-under`). `max_drop` is only allowed with `baseline`. The baseline and the members must have the same API type and load mode.
+- Everything is checked before any benchmark starts: unknown target, repeated member, a file that is missing or not a run, unknown metric/section, a baseline that is not a member, an unknown field → exit code 2 with an error that names the comparison.
+- After all targets finish, each comparison is written to `<outdir>/compare-<name>.html` (the name made file-safe: `Llama: geçen ay ↔ bugün` → `compare-Llama-gecen-ay-bugun.html`). A target that is not `done` is left out (with a note); with fewer than 2 members left the comparison is skipped. `comparison.html` of all targets is still written.
+- `summary.json`: `comparisons: [{name, file, members, skipped, note, gate: {baseline, max_drop, failed, note}}]`. The command ends with a short list of the comparison files.
+- `ibench serve`: `POST /api/runs` accepts `comparisons`, but refuses `files` (and with them file baselines) with 400: the server never reads a path given by a user. The comparisons are stored on every run of the group (`group.comparisons`); the history shows one "Karşılaştır: <name>" link per comparison (`GET /api/groups/{group}/compare/{index}`, a report of the group's `done` targets). The baseline gate is CLI only; the server stores `baseline`/`max_drop` but does not check them.
 
 ## Multi-turn chat and input-length sweep
 
@@ -238,6 +259,7 @@ New API routes (all behind `IBENCH_TOKEN` and the same-site guard):
 | `GET /api/runs?q=&group=&limit=&offset=` | The list. Always a JSON array; `X-Total-Count` is the number of matches before paging. Without `limit`, all matches are returned. |
 | `GET /api/metrics` | The metric catalog of the custom report (same names as `ibench report -metrics`: `key`, `label`, `unit`, `digits`). |
 | `POST /api/report` | The `report.json` shape with run ids instead of file names: `{"title": "...", "runs": ["id", {"id": "...", "name": "label"}], "metrics": ["ttft.p95"]}`. The answer is the report HTML. Unknown or repeated metric, 0 or more than 8 runs: 400. Unknown run: 404. |
+| `GET /api/groups/{group}/compare/{index}` | Report of one entry of the group's `comparisons` (from the group's `done` targets). Fewer than 2 finished targets: 409; unknown group or index: 404. |
 | `POST /api/runs/import` | Upload a run JSON (multipart `file` or the raw body). The answer is `{"id": "..."}`. Invalid file: 400. |
 | `GET /api/runs/{id}/download` | The run JSON as a file (`Content-Disposition: attachment`). |
 | `GET /api/runs/{id}/report?download=1` | The report as an HTML file. |

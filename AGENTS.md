@@ -181,6 +181,37 @@ Rules for the config:
 - A target with `load.search` replaces the shared `load.levels`, and a target with `load.levels` replaces the shared `load.search`. Each target searches independently.
 - To measure one endpoint at several input lengths, use `dataset.input_tokens_sweep` instead of `targets`. See [Multi-turn chat and input-length sweep](#multi-turn-chat-and-input-length-sweep).
 
+## Procedure: compare chosen models
+
+Use this procedure when the user wants to measure several models and then see named comparisons between some of them (for example "Llama against Qwen", "latency of all three", "Llama now against last month"), in one command.
+
+1. Copy `comparisons.example.json` to `/tmp/multi.json`. Write `targets` as in [Procedure: measure several targets](#procedure-measure-several-targets).
+2. Write one object in `comparisons` for each comparison that the user asks for (1 to 16). Fields:
+
+| Field | Meaning |
+|---|---|
+| `name` | Required. The report title. At most 100 characters. Each name must be different. |
+| `targets` | Names of targets in `targets[]`. Exact match. A target without `name` is `hedef-N`; an input-length sweep gives `giriş <n>`. |
+| `files` | Optional. Older run files. A relative path is relative to the directory of the config file. Only for `ibench run`, not for `ibench serve`. |
+| `metrics`, `sections`, `plan` | Optional. The same as in `report.json` (see [Custom report](#custom-report)). |
+| `baseline` | Optional. One member (a target name or one item of `files`). Each other member is compared with it, as `ibench compare` does. |
+| `max_drop` | Optional, only with `baseline`. Default 10. The allowed drop in % of the SLO capacity and of the tok/s at the SLO. |
+
+   A comparison must have 2 to 8 members (`targets` + `files`), with no repeats. Other fields cause exit code `2`.
+3. Run it like a config with `targets`: `./bin/ibench run -f /tmp/multi.json -o /tmp/multi-out`. All comparisons are checked before the first request. An unknown target, a missing file, a file that is not a run file, an unknown metric or section, or a `baseline` that is not a member gives exit code `2` and a message that starts with `comparisons[<n>] ("<name>")`.
+4. Outputs in the `-o` directory, in addition to the files of [Procedure: measure several targets](#procedure-measure-several-targets):
+
+| File | Contents |
+|---|---|
+| `compare-<name>.html` | One report for each comparison. `<name>` is the comparison `name` with Turkish letters made ASCII and other characters made `-` (for example `compare-Llama-gecen-ay-bugun.html`). |
+| `summary.json` | Also `comparisons[]`: `name`, `file` (empty when skipped), `members`, `skipped` (targets that did not get status `done`), `note`, and `gate`: `baseline`, `max_drop`, `failed` (members that fell more than `max_drop`), `note`. |
+
+5. A target that did not get status `done` is left out of its comparisons. If fewer than 2 members are left, the comparison is skipped (`note` in `summary.json`). Tell the user which comparisons were skipped.
+6. With `baseline`, stdout has one `ibench compare` table for each other member under the line `Karşılaştırma: <name>`. If a member fell more than `max_drop` %, the exit code is `3` (only when it would be `0` otherwise). Tell the user the members in `gate.failed`.
+7. At the end, stdout lists the comparison files under `Karşılaştırmalar:`. Give the user these file names.
+
+In `ibench serve`, `comparisons` without `files` is accepted. The history shows one link "Karşılaştır: <name>" for each comparison. The server does not check `baseline`.
+
 ## Multi-turn chat and input-length sweep
 
 Multi-turn chat: use it when the user asks how a chat with a growing history behaves, or how much the prefix cache helps.
@@ -228,7 +259,7 @@ The rule "in the SLO" is the same rule as in [step 5](#5-read-the-result). Thus 
 | `0` | The run is complete. The run file has status `done`. For a config with `targets`: all targets have status `done`. |
 | `1` | The run failed or was stopped (stderr has a line that starts with `hata:`), or a result file (`-o`, `-html`) could not be written. For a config with `targets`: one or more targets did not get status `done`. |
 | `2` | `-f` is missing, the config file is missing or not valid, or `-o` / `-html` is not writable (checked before the run). Stderr gives the reason. No request was sent. |
-| `3` | Only with `-fail-under N`: the run is complete (status `done`), but the SLO capacity level is below N, or no load level met the SLO. For a config with `targets`: any target is under N. Codes `1` and `2` win over `3`. Without `-fail-under` this code never happens. |
+| `3` | Only with `-fail-under N`: the run is complete (status `done`), but the SLO capacity level is below N, or no load level met the SLO. For a config with `targets`: any target is under N. Also for a config with `comparisons`: a member fell more than `max_drop` % below the `baseline` of its comparison. Codes `1` and `2` win over `3`. Without `-fail-under` or a `baseline` this code never happens. |
 
 `{id}` in the `-o` file name becomes a new run id. Example: `-o /data/runs/nightly-{id}.json`. Use it for scheduled runs (`openshift/cronjob-run.yaml`, `openshift/tekton-task.yaml`).
 
@@ -321,7 +352,7 @@ The run file is JSON. These are the fields that you need:
 |---|---|
 | `status` | `done`, `failed` or `stopped`. In `ibench serve`, a target of a group that did not start yet has `queued`. `skipped`: a length of an input-length sweep that does not fit `max_model_len`. |
 | `error` | Reason, when `status` is `failed` |
-| `group` | Only for a target of a config with `targets`: `id`, `name`, `parallel`, `targets` (all target names). `sweep` is `input_tokens` when the targets came from `dataset.input_tokens_sweep`. |
+| `group` | Only for a target of a config with `targets`: `id`, `name`, `parallel`, `targets` (all target names). `sweep` is `input_tokens` when the targets came from `dataset.input_tokens_sweep`. `comparisons` is the `comparisons` list of the config. |
 | `warnings` | List of warning texts (Turkish) |
 | `resolved.base_url`, `resolved.model` | The address and the model that `ibench` used |
 | `resolved.seed` | The random seed of the prompts |
@@ -468,7 +499,8 @@ The UI is one file, `web/index.html`. Its code uses `esc()` for every run-derive
 | Route | Meaning |
 |---|---|
 | `POST /api/resolve` | Test an endpoint, list its models |
-| `POST /api/runs` | Start one run, or a group (config with `targets`/`parallel`). Reply `{id, group?}`. `409` while a run or group is active. |
+| `POST /api/runs` | Start one run, or a group (config with `targets`/`parallel`/`comparisons`). Reply `{id, group?}`. `409` while a run or group is active. `400` for `comparisons[].files`: the server never reads a path from a user. |
+| `GET /api/groups/{gid}/compare/{i}` | Report of comparison `i` of the group (`group.comparisons`), from its `done` runs. `409` with fewer than 2, `404` for an unknown group or index. Code: `comparisons.go`. |
 | `GET /api/runs?q=&group=&limit=&offset=` | List. Always a JSON array, newest first; `X-Total-Count` = matches before paging. `q` matches id, name, model, owner, group name and `key=value` labels. Items of finished runs are cached by file name + mtime + size (`listCache` in `server_ui.go`). |
 | `GET /api/runs/{id}`, `POST /api/runs/{id}/stop`, `DELETE /api/runs/{id}` | One run; stop (stops the whole group); delete |
 | `GET /api/runs/{id}/report[?download=1]`, `GET /api/compare?ids=a,b` | Report HTML; comparison report (max 8) |
@@ -484,6 +516,7 @@ The form builds a group like this: no top-level `endpoint` (a shared `api_key` w
 
 - Use only the Go standard library. Do not add a dependency.
 - The embeddings and rerank benchmark is in `embed.go` (config helpers, request, validation, calibration, summary, CLI table). `engine.go` only has small hooks (`send`, `buildPool`, `calibrate`, `runLevel`, `meetsSLO`). A stage with `items_per_s` uses the E2E SLO; `recommend()` in `web/report.html` has the same rule as `meetsSLO()` in `engine.go`. Keep both in step. New code must not assume that `stage.ttft` is not `null`.
+- Named comparisons (`comparisons` of a multi-target config) are in `comparisons.go`: `parseComparisons` (called by `parseMulti`; reads no file), `loadComparisonFiles` (CLI only, before the run), `runComparisons` (reports and baseline gates) and the server handler `groupCompare`. The validation of `metrics`, `sections` and `plan` is `buildReportView`; do not copy its rules.
 - Capacity plan maths is in `capacity.go` and in `planSection()` in `web/report.html`. Keep both in step. The CLI gates and the CSV export are in `compare.go`.
 - `go vet ./...` and `go test ./...` must pass. The tests use the mock server. They need no GPU and no network.
 - `GOOS=windows go build -o /dev/null .` must pass too. CI builds for Windows and macOS; code that uses a Unix-only syscall goes into a `//go:build unix` file with a fallback (see `cpu_unix.go`, `cpu_other.go`).

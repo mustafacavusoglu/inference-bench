@@ -32,6 +32,18 @@ func TestExampleMultiConfigParses(t *testing.T) {
 	}
 }
 
+// And for the comparisons example (parseMulti reads no file, so the missing results/ file does not matter here).
+func TestExampleComparisonsConfigParses(t *testing.T) {
+	b, err := os.ReadFile("comparisons.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc, ok, err := parseMulti(b)
+	if !ok || err != nil || len(mc.Comparisons) != 3 || *mc.Comparisons[2].MaxDrop != 10 {
+		t.Fatal(ok, err, mc.Comparisons)
+	}
+}
+
 // Same for the run config that AGENTS.md tells agents to copy.
 func TestExampleRunConfigParses(t *testing.T) {
 	b, err := os.ReadFile("config.example.json")

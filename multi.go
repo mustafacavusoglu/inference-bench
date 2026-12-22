@@ -22,14 +22,17 @@ type RunGroup struct {
 	Parallel bool     `json:"parallel"`        // the targets ran at the same time
 	Targets  []string `json:"targets"`         // names of all targets in the group
 	Sweep    string   `json:"sweep,omitempty"` // "input_tokens": the targets came from dataset.input_tokens_sweep
+	// Comparisons: the named comparisons of the config (comparisons.go); the server links one report per entry.
+	Comparisons []Comparison `json:"comparisons,omitempty"`
 }
 
 type MultiConfig struct {
-	Name     string
-	Parallel bool
-	Targets  []Config // each is the shared config with the target's fields on top
-	Slugs    []string // unique, file-safe target names (<slug>.json)
-	Sweep    string   // "input_tokens" for dataset.input_tokens_sweep (inputsweep.go)
+	Name        string
+	Parallel    bool
+	Targets     []Config     // each is the shared config with the target's fields on top
+	Slugs       []string     // unique, file-safe target names (<slug>.json)
+	Sweep       string       // "input_tokens" for dataset.input_tokens_sweep (inputsweep.go)
+	Comparisons []Comparison // "comparisons" (comparisons.go)
 }
 
 // targetKeys are the fields a target may set; everything else is shared.
@@ -58,7 +61,12 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 	if sweep != nil {
 		raw, ok, mc.Sweep = sweep, true, "input_tokens"
 	}
+	rawCmp, hasCmp := shared["comparisons"]
+	delete(shared, "comparisons")
 	if !ok {
+		if hasCmp {
+			return mc, true, fmt.Errorf("comparisons yalnız targets (veya dataset.input_tokens_sweep) olan config'de kullanılır")
+		}
 		return mc, false, nil
 	}
 	targets, _ := raw.([]any)
@@ -115,16 +123,12 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 			return mc, true, fmt.Errorf("targets[%d]: hedef adı tekrar ediyor: %q", i, cfg.Name)
 		}
 		names[cfg.Name] = true
-		slug := strings.Trim(slugRe.ReplaceAllString(trASCII.Replace(cfg.Name), "-"), "-.")
-		slug = slug[:min(len(slug), 60)]
-		if slug == "" {
-			slug = "hedef"
+		mc.Targets, mc.Slugs = append(mc.Targets, cfg), append(mc.Slugs, fileSlug(cfg.Name, "hedef", slugs))
+	}
+	if hasCmp {
+		if mc.Comparisons, err = parseComparisons(rawCmp, mc.Targets); err != nil {
+			return mc, true, err
 		}
-		for base, n := slug, 2; slugs[strings.ToLower(slug)]; n++ {
-			slug = fmt.Sprintf("%s-%d", base, n)
-		}
-		slugs[strings.ToLower(slug)] = true
-		mc.Targets, mc.Slugs = append(mc.Targets, cfg), append(mc.Slugs, slug)
 	}
 	if mc.Parallel {
 		total := 0.0
@@ -136,6 +140,21 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 		}
 	}
 	return mc, true, nil
+}
+
+// fileSlug makes a file-safe name (Turkish letters transliterated, at most 60 bytes) that is not in taken
+// (case-insensitive) and adds it to taken.
+func fileSlug(name, fallback string, taken map[string]bool) string {
+	slug := strings.Trim(slugRe.ReplaceAllString(trASCII.Replace(name), "-"), "-.")
+	slug = slug[:min(len(slug), 60)]
+	if slug == "" {
+		slug = fallback
+	}
+	for base, n := slug, 2; taken[strings.ToLower(slug)]; n++ {
+		slug = fmt.Sprintf("%s-%d", base, n)
+	}
+	taken[strings.ToLower(slug)] = true
+	return slug
 }
 
 // mergeJSON returns base with over on top: objects are merged key by key, any other value replaces.
@@ -161,7 +180,7 @@ const parallelWarning = "Bu test %d hedefle aynı anda koştu: istemcinin CPU'su
 // groupRunners makes one Runner per target (mk gives the id and save function) and marks each with the group.
 // In sequential mode every target but the first waits as "queued".
 func groupRunners(mc MultiConfig, gid string, mk func(i int, cfg Config) *Runner) []*Runner {
-	g := RunGroup{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Sweep: mc.Sweep}
+	g := RunGroup{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Sweep: mc.Sweep, Comparisons: mc.Comparisons}
 	for _, c := range mc.Targets {
 		g.Targets = append(g.Targets, c.Name)
 	}
@@ -217,12 +236,13 @@ type TargetResult struct {
 }
 
 type GroupSummary struct {
-	ID       string         `json:"id"`
-	Name     string         `json:"name"`
-	Parallel bool           `json:"parallel"`
-	Created  string         `json:"created"`
-	Targets  []TargetResult `json:"targets"`
-	Sweep    string         `json:"sweep,omitempty"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Parallel    bool               `json:"parallel"`
+	Created     string             `json:"created"`
+	Targets     []TargetResult     `json:"targets"`
+	Sweep       string             `json:"sweep,omitempty"`
+	Comparisons []ComparisonResult `json:"comparisons,omitempty"` // comparisons.go
 }
 
 func targetResult(r *Run, file string) TargetResult {

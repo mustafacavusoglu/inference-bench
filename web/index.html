@@ -656,12 +656,13 @@ async function loadHistory(){
   syncCmp(); markCur();
   return list;
 }
-// a run of a multi-target config: group name, mode and a link that compares every run of the group
+// a run of a multi-target config: group name, mode, a link that compares every run of the group and one per "comparisons" entry
 function groupCell(r, list){
   const g = r.group; if (!g) return '';
   const ids = list.filter(x => x.group && x.group.id === g.id).map(x => encodeURIComponent(x.id));
   return `<br><span class="muted">grup: ${esc(g.name || g.id)} · ${g.parallel ? 'aynı anda' : 'sırayla'}</span>` +
-    (ids.length > 1 ? ` <a href="/api/compare?ids=${ids.join(',')}" target="_blank" rel="noopener">Grubu karşılaştır</a>` : '');
+    (ids.length > 1 ? ` <a href="/api/compare?ids=${ids.join(',')}" target="_blank" rel="noopener">Grubu karşılaştır</a>` : '') +
+    (g.comparisons || []).map((c, i) => ` <a href="/api/groups/${encodeURIComponent(g.id)}/compare/${i}" target="_blank" rel="noopener">Karşılaştır: ${esc(c.name)}</a>`).join('');
 }
 let hqTimer = null;
 $('hq').oninput = () => { clearTimeout(hqTimer); hqTimer = setTimeout(() => { H.q = $('hq').value.trim(); H.page = 0; loadHistory(); }, 250); };

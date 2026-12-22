@@ -52,7 +52,9 @@ const usage = `ibench — Inference Bench
                                                           exit 3 if the SLO capacity level is below N (or no level meets the SLO)
   ibench run    -f multi.json [-o outdir]                 config with "targets": one run per target (in order, or
                                                           all at once with "parallel": true), writes <target>.json,
-                                                          summary.json and comparison.html into outdir
+                                                          summary.json and comparison.html into outdir;
+                                                          "comparisons" adds compare-<name>.html per comparison
+                                                          (exit 3 if a member falls below its "baseline" by > max_drop %)
   ibench sweep  -f sweep.json [-o outdir]                 start the server in podman/docker once per flag variant (or patch
                                                           an OpenShift InferenceService/Deployment, "runtime": "openshift"),
                                                           benchmark each, write comparison.html + summary.json
@@ -267,7 +269,7 @@ func runCLIGate(cfgPath, out, html string, failUnder float64) int {
 		log.Print(err)
 		return 2
 	} else if multi {
-		return multiCLI(mc, out, html, failUnder)
+		return multiCLI(mc, cfgPath, out, html, failUnder)
 	}
 	cfg, err := parseConfig(b)
 	if err != nil {
@@ -401,10 +403,15 @@ func printStages(w io.Writer, r *Run) {
 	printSearch(w, r)
 }
 
-// multiCLI runs a config with "targets": out is a directory with <target>.json, summary.json and comparison.html.
-func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
+// multiCLI runs a config with "targets": out is a directory with <target>.json, summary.json, comparison.html
+// and compare-<slug>.html per entry of "comparisons" (their files are relative to cfgPath's directory).
+func multiCLI(mc MultiConfig, cfgPath, out, html string, failUnder float64) int {
 	if html != "" {
 		log.Print("targets olan config'de -html kullanılmaz: karşılaştırma raporu <çıktı dizini>/comparison.html dosyasına yazılır")
+		return 2
+	}
+	if err := loadComparisonFiles(mc.Comparisons, filepath.Dir(cfgPath), mc.Targets); err != nil {
+		log.Print(err)
 		return 2
 	}
 	for i := range mc.Targets {
@@ -444,6 +451,7 @@ func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
 
 	sum := GroupSummary{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Created: nowISO(), Sweep: mc.Sweep}
 	var runs [][]byte
+	done := map[string][]byte{} // run JSON of the targets that finished "done" (comparisons)
 	code, under := 0, false
 	for i, rn := range rns {
 		b := rn.run.JSON() // snapshot: telemetry may still be finishing
@@ -452,6 +460,9 @@ func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
 		sum.Targets = append(sum.Targets, targetResult(&r, mc.Slugs[i]+".json"))
 		if len(r.Stages) > 0 {
 			runs = append(runs, b)
+		}
+		if r.Status == "done" {
+			done[r.Name] = b
 		}
 		fmt.Printf("\n%s (%s)\n", r.Name, r.Status)
 		if len(r.Stages) > 0 {
@@ -480,6 +491,13 @@ func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
 	}
 	fmt.Println()
 	printTargets(os.Stdout, sum)
+	gateFailed := false
+	if len(mc.Comparisons) > 0 {
+		var err error
+		if sum.Comparisons, gateFailed, err = runComparisons(os.Stdout, out, mc.Comparisons, done); err != nil {
+			code = 1
+		}
+	}
 	if err := writeJSONFile(filepath.Join(out, "summary.json"), sum); err != nil {
 		log.Print("summary.json yazılamadı: ", err)
 		code = 1
@@ -490,8 +508,15 @@ func multiCLI(mc MultiConfig, out, html string, failUnder float64) int {
 			code = 1
 		}
 	}
-	log.Printf("çıktılar: %s (summary.json, comparison.html, <hedef>.json)", out)
-	if code == 0 && under {
+	if len(sum.Comparisons) > 0 {
+		printComparisons(os.Stdout, sum.Comparisons)
+	}
+	files := "summary.json, comparison.html, <hedef>.json"
+	if len(sum.Comparisons) > 0 {
+		files += ", compare-<karşılaştırma>.html"
+	}
+	log.Printf("çıktılar: %s (%s)", out, files)
+	if code == 0 && (under || gateFailed) {
 		return exitGate
 	}
 	return code

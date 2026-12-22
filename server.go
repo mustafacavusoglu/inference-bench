@@ -215,6 +215,7 @@ func (s *server) routes() http.Handler {
 		}
 		s.report(w, ids[:min(len(ids), 8)])
 	})
+	mux.HandleFunc("GET /api/groups/{gid}/compare/{i}", s.groupCompare)
 	mux.HandleFunc("GET /api/datasets", s.datasets)
 	mux.HandleFunc("GET /api/discover", s.discover)
 	mux.HandleFunc("GET /metrics", s.promMetrics) // behind IBENCH_TOKEN when it is set (requireToken)
@@ -277,6 +278,9 @@ func (s *server) resolve(w http.ResponseWriter, r *http.Request) {
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	mc, multi, err := parseMulti(body)
+	if err == nil {
+		err = refuseComparisonFiles(mc.Comparisons)
+	}
 	if err == nil && !multi {
 		var cfg Config
 		cfg, err = parseConfig(body)

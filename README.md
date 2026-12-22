@@ -191,8 +191,29 @@ Bir config dosyası birden fazla hedef (model / endpoint) ölçebilir. Ortak aya
 - `"parallel": false` (varsayılan): hedefler sırayla ölçülür. `"parallel": true`: hepsi aynı anda ölçülür; paylaşılan GPU'larda veya ortak bir gateway'de hedeflerin birbirine etkisini ve toplam kapasiteyi görmek için. Bu kipte istemcinin CPU'su ve ağı da paylaşılır; her run dosyasında bir uyarı olur.
 - `-o` bir klasördür (varsayılan `multi-<id>/`). İçine her hedef için `<hedef-adı>.json` (normal run dosyası; `group` alanında grup kimliği, kip ve hedef adları), `summary.json` (hedef başına durum, SLO içi kapasite, o seviyedeki tok/s, tepe tok/s, hata sayısı) ve `comparison.html` (karşılaştırma raporu) yazılır. `-html` bu kipte kullanılmaz.
 - Eşzamanlı grubun raporu başlıkta "aynı anda koşuldu" der ve her yük seviyesinde hedeflerin toplam çıkış tok/s tablosunu gösterir (seviyeler eşleşiyorsa).
-- Çıkış kodu: `0` yalnız tüm hedefler `done` ise, `1` en az bir hedef başarısız/durduruldu, `2` config geçersiz, `3` hedeflerden biri `-fail-under` eşiğinin altında (hepsi `done` iken). Ctrl+C tüm hedefleri durdurur; başlamamış hedefler `stopped` olarak kaydedilir.
+- Çıkış kodu: `0` yalnız tüm hedefler `done` ise, `1` en az bir hedef başarısız/durduruldu, `2` config geçersiz, `3` hedeflerden biri `-fail-under` eşiğinin altında ya da bir karşılaştırmanın üyesi `baseline`'a göre `max_drop`'tan fazla düştü (hepsi `done` iken). Ctrl+C tüm hedefleri durdurur; başlamamış hedefler `stopped` olarak kaydedilir.
 - `ibench serve`: `POST /api/runs` aynı config'i kabul eder. Her hedef ayrı bir kayıtlı run olur (kimlik `<grup>-1`, `<grup>-2`, ...), sıradakiler geçmişte "sırada" görünür. Grup bitene kadar yeni test başlatılamaz; gruptaki herhangi bir testi durdurmak tüm grubu durdurur. `IBENCH_NAMESPACES` her hedef için kontrol edilir. Geçmişte grup adı ve "Grubu karşılaştır" bağlantısı görünür. Arayüzdeki form da grup başlatır (bir sonraki bölüm).
+
+### Adlı karşılaştırmalar (`comparisons`)
+
+Aynı config hem modelleri ölçüp hem de seçilen modeller arasında birkaç adlı karşılaştırma raporu üretebilir (örnek: `comparisons.example.json`):
+
+```json
+"comparisons": [
+  { "name": "Llama ↔ Qwen", "targets": ["llama-8b", "qwen-7b"] },
+  { "name": "Gecikme", "targets": ["llama-8b", "qwen-7b", "mistral-7b"], "metrics": ["ttft.p95", "tpot.p95"], "sections": ["summary", "charts", "table"] },
+  { "name": "Llama: geçen ay ↔ bugün", "targets": ["llama-8b"], "files": ["results/llama-kasim.json"], "baseline": "results/llama-kasim.json", "max_drop": 10 }
+]
+```
+
+- 1–16 karşılaştırma. `name` zorunlu, en fazla 100 karakter, tekrar edemez; raporun başlığıdır.
+- `targets`: `targets[]` içindeki hedeflerin adları (birebir; adsız hedef `hedef-N`, giriş uzunluğu taramasında `giriş 8192`). `files`: eski run dosyaları (yalnız CLI; göreli yol config dosyasının klasörüne göredir). Toplam üye (targets + files) 2–8, tekrar edemez.
+- `metrics`, `sections`, `plan`: `report.json` ile aynı alanlar ve aynı doğrulama.
+- `baseline`: bir üye (hedef adı ya da bu karşılaştırmanın bir dosyası). Diğer her üye `ibench compare` gibi baseline ile karşılaştırılır; SLO kapasitesi veya SLO'daki tok/s `max_drop` yüzdesinden (varsayılan 10) fazla düşerse çıkış kodu 3 (yalnız başka hata yoksa; `-fail-under` ile aynı öncelik). `max_drop` yalnız `baseline` ile yazılır. Baseline ile üyelerin API türü ve yük kipi aynı olmalı.
+- Her şey ölçüm başlamadan doğrulanır: bilinmeyen hedef, tekrarlı üye, olmayan ya da run olmayan dosya, bilinmeyen metrik/bölüm, üye olmayan baseline, bilinmeyen alan → çıkış kodu 2 ve karşılaştırmayı adlandıran hata.
+- Tüm hedefler bitince her karşılaştırma için `<çıktı>/compare-<ad>.html` yazılır (ad dosya adına uygun hale getirilir: `Llama: geçen ay ↔ bugün` → `compare-Llama-gecen-ay-bugun.html`). `done` olmayan hedef dışarıda bırakılır (not düşülür); 2'den az üye kalırsa karşılaştırma atlanır. Tüm hedeflerin `comparison.html`'i yine yazılır.
+- `summary.json`: `comparisons: [{name, file, members, skipped, note, gate: {baseline, max_drop, failed, note}}]`. Komut sonunda üretilen karşılaştırma dosyalarının kısa listesi basılır.
+- `ibench serve`: `POST /api/runs` `comparisons` kabul eder, ama `files` (dolayısıyla dosya baseline'ı) 400 ile reddedilir: sunucu kullanıcının verdiği dosya yolunu okumaz. Karşılaştırmalar gruptaki her run'da (`group.comparisons`) saklanır; geçmişte grup satırında her biri için "Karşılaştır: <ad>" bağlantısı çıkar (`GET /api/groups/{grup}/compare/{sıra}`, gruptaki `done` hedeflerden rapor). Baseline eşiği yalnız CLI'dadır; sunucu `baseline`/`max_drop`'u saklar ama kontrol etmez.
 
 ## Çok turlu sohbet ve giriş uzunluğu taraması
 
@@ -236,6 +257,7 @@ Yeni API yolları (hepsi `IBENCH_TOKEN` ve aynı-site korumasının arkasındad�
 | `GET /api/runs?q=&group=&limit=&offset=` | Liste. Her zaman JSON dizi; `X-Total-Count` sayfalamadan önceki eşleşme sayısıdır. `limit` yoksa hepsi gelir. |
 | `GET /api/metrics` | Özel raporun metrik kataloğu (`ibench report -metrics` ile aynı adlar: `key`, `label`, `unit`, `digits`). |
 | `POST /api/report` | `report.json` biçimi, dosya adı yerine run id'si: `{"title": "...", "runs": ["id", {"id": "...", "name": "etiket"}], "metrics": ["ttft.p95"]}`. Cevap rapor HTML'idir. Bilinmeyen/tekrarlı metrik, 0 veya 8'den çok run: 400. Bilinmeyen run: 404. |
+| `GET /api/groups/{grup}/compare/{sıra}` | Grubun `comparisons` listesindeki karşılaştırmanın raporu (gruptaki `done` hedeflerden). En az 2 tamamlanmış hedef yoksa 409, bilinmeyen grup/sıra: 404. |
 | `POST /api/runs/import` | Run JSON yükler (multipart `file` ya da ham gövde). Cevap `{"id": "..."}`. Geçersiz dosya: 400. |
 | `GET /api/runs/{id}/download` | Run JSON'u dosya olarak (`Content-Disposition: attachment`). |
 | `GET /api/runs/{id}/report?download=1` | Raporu HTML dosyası olarak indirir. |
