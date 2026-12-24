@@ -631,9 +631,10 @@ function compareTable(runs) {
     return `<tr><td><span class="dot" style="background:${C[i % C.length]}"></span>${esc(r.name)}</td><td>${esc((r.resolved || {}).model || "")}</td>` +
       `<td>${rec ? G(rec.level) : "Yok"}</td><td>${rec ? f(thr(rec), it ? 1 : 0) + un : "–"}</td><td>${peak ? f(thr(peak), it ? 1 : 0) + un : "–"}</td>` +
       `<td>${st.length ? (it ? f(st[0].e2e.p50) + " (E2E)" : f(st[0].ttft.p50)) : "–"}</td><td>${st.length && !it ? f(st[0].user_tok_per_s) : "–"}</td>` +
+      `<td>${st.length ? f(g(st[0], "e2e", "p50") / 1000, 2) : "–"}</td><td>${rec ? f(g(rec, "e2e", "p95") / 1000, 2) : "–"}</td>` +
       `<td>${(r.stages || []).reduce((a, s) => a + s.errors, 0)}</td><td>${labelText(r)}</td></tr>`;
   });
-  return table(["Test", "Model", "SLO içi kapasite", "SLO'da tok/s", "Tepe tok/s", "TTFT p50 (ms, en düşük yük; embedding/rerank: E2E)", "Kullanıcı tok/s", "Hata", "Etiketler"], rows);
+  return table(["Test", "Model", "SLO içi kapasite", "SLO'da tok/s", "Tepe tok/s", "TTFT p50 (ms, en düşük yük)", "Kullanıcı tok/s", "E2E p50 (s, en düşük yük)", "E2E p95 (s, SLO noktasında)", "Hata", "Etiketler"], rows);
 }
 
 // runs of one parallel group ran at the same time: sum their tok/s at each load level that every target measured
@@ -724,7 +725,8 @@ function bestTable(runs) {
     ["SLO içi kapasite (en yüksek)", (r, s) => s && s.level, 6, 1, G, true],
     [`${it ? itemName(runs[0]) + "/s" : "Çıkış tok/s"} (en yüksek)`, (r, s) => s && thr(s), it ? 1 : 0, 1],
     ...(it ? [["E2E p95 ms (en düşük)", (r, s) => g(s, "e2e", "p95"), 0, -1]]
-      : [["TTFT p95 ms (en düşük)", (r, s) => g(s, "ttft", "p95"), 0, -1], ["TPOT p95 ms (en düşük)", (r, s) => g(s, "tpot", "p95"), 1, -1]]),
+      : [["TTFT p95 ms (en düşük)", (r, s) => g(s, "ttft", "p95"), 0, -1], ["TPOT p95 ms (en düşük)", (r, s) => g(s, "tpot", "p95"), 1, -1],
+         ["Uçtan uca (E2E) p95 ms (en düşük)", (r, s) => g(s, "e2e", "p95"), 0, -1]]),
     ["Hata oranı % (en düşük)", (r, s) => errPct(s), 1, -1],
     ...(runs.some(gpus) ? [[`GPU başına ${it ? itemName(runs[0]) + "/s" : "tok/s"} (en yüksek)`, (r, s) => s && gpus(r) ? thr(s) / gpus(r) : null, it ? 1 : 0, 1]] : [])];
   const cell = (fn, d, better, fmt, key) => {
