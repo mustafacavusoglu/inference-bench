@@ -23,6 +23,8 @@
   ],
   "comparisons": [
     { "name": "Qwen ↔ Llama", "targets": ["qwen3-8b", "llama-3.1-8b"] },
-    { "name": "Gecikme", "targets": ["qwen3-8b", "llama-3.1-8b", "mistral-7b"], "metrics": ["ttft.p95", "tpot.p95", "e2e.p95"] }
+    { "name": "Gecikme", "targets": ["qwen3-8b", "llama-3.1-8b", "mistral-7b"], "metrics": ["ttft.p95", "tpot.p95", "e2e.p95"] },
+    { "name": "Llama: geçen ay ↔ bugün", "targets": ["llama-3.1-8b"], "files": ["results/llama-kasim.json"],
+      "baseline": "results/llama-kasim.json", "max_drop": 10 }
   ]
 }
