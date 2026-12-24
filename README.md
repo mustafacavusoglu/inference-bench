@@ -784,6 +784,8 @@ Hepsi `ibench mock` demo verisidir.
 
 Tek config'le üç model ölçülüp `comparisons` ile karşılaştırıldı (örnek config: `comparisons.example.json`):
 
+![Üç modelin genel karşılaştırması (comparison.html)](docs/screenshots/comparison-3-models.png)
+
 ![Karşılaştırma: Llama ↔ Qwen](docs/screenshots/compare-llama-qwen.png)
 
 ![Karşılaştırma: yalnız seçilen metrikler](docs/screenshots/compare-custom-metrics.png)

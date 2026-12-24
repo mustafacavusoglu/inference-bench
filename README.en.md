@@ -801,6 +801,8 @@ All are demo data from `ibench mock`.
 
 Three models measured with one config and compared with `comparisons` (see `comparisons.example.json`):
 
+![All three models (comparison.html)](docs/screenshots/comparison-3-models.png)
+
 ![Comparison: Llama vs Qwen](docs/screenshots/compare-llama-qwen.png)
 
 ![Comparison: chosen metrics only](docs/screenshots/compare-custom-metrics.png)
