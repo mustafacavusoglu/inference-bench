@@ -1,16 +1,28 @@
 {
-  "name": "Q1 Kapasite",
+  "name": "Q1 Model Karşılaştırma",
+  "labels": { "gpu": "H100", "node_arch": "amd64" },
+  "same_prompts": true,
+  "dataset": { "type": "synthetic", "input_tokens": 512, "output_tokens": 256 },
+  "load": { "mode": "concurrency", "levels": [1, 2, 4, 8, 16, 32], "requests_per_stage": 50 },
+  "slo": { "ttft_ms": 2000, "tpot_ms": 100 },
+  "parallel": false,
   "targets": [
-    { "name": "llama-8b", "endpoint": { "type": "service", "name": "llama-8b-predictor", "namespace": "models", "port": 80 } },
-    { "name": "qwen-7b", "endpoint": { "type": "service", "name": "qwen-7b-predictor", "namespace": "models", "port": 80 } },
-    { "name": "mistral-7b", "endpoint": { "type": "service", "name": "mistral-7b-predictor", "namespace": "models", "port": 80 } }
+    {
+      "name": "qwen3-8b",
+      "endpoint": { "type": "url", "url": "http://qwen3-8b.models.svc.cluster.local:8080" },
+      "extra_body": { "chat_template_kwargs": { "enable_thinking": false } }
+    },
+    {
+      "name": "llama-3.1-8b",
+      "endpoint": { "type": "url", "url": "http://llama-8b.models.svc.cluster.local:8080" }
+    },
+    {
+      "name": "mistral-7b",
+      "endpoint": { "type": "url", "url": "http://mistral-7b.models.svc.cluster.local:8080" }
+    }
   ],
   "comparisons": [
-    { "name": "Llama ↔ Qwen", "targets": ["llama-8b", "qwen-7b"] },
-    { "name": "Gecikme", "targets": ["llama-8b", "qwen-7b", "mistral-7b"], "metrics": ["ttft.p95", "tpot.p95"], "sections": ["summary", "charts", "table"] },
-    { "name": "Llama: geçen ay ↔ bugün", "targets": ["llama-8b"], "files": ["results/llama-kasim.json"], "baseline": "results/llama-kasim.json", "max_drop": 10 }
-  ],
-  "dataset": { "type": "synthetic", "input_tokens": 512, "output_tokens": 256 },
-  "load": { "mode": "concurrency", "levels": [1, 2, 4, 8, 16, 32, 64], "requests_per_stage": 100 },
-  "slo": { "ttft_ms": 2000, "tpot_ms": 100 }
+    { "name": "Qwen ↔ Llama", "targets": ["qwen3-8b", "llama-3.1-8b"] },
+    { "name": "Gecikme", "targets": ["qwen3-8b", "llama-3.1-8b", "mistral-7b"], "metrics": ["ttft.p95", "tpot.p95", "e2e.p95"] }
+  ]
 }
