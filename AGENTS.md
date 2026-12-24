@@ -46,7 +46,7 @@ cd inference-bench
 ./bin/ibench version
 ```
 
-The last command prints the version, for example `0.4.0`.
+The last command prints the version, for example `0.4.1`.
 `bin/ibench` is a shell script. It reads `uname -m` and starts `bin/ibench-linux-amd64` or `bin/ibench-linux-arm64`.
 Both binaries are static Linux binaries. They need no Go, no Python and no packages.
 
@@ -60,7 +60,9 @@ oc exec <pod> -- /tmp/ibench version
 
 ### 2. Write the config
 
-Copy `config.example.json` to `/tmp/config.json`. Then change these fields:
+If vLLM runs on the same machine at port 8000 and the user wants the reference measurement, use `base.json` and do not change its values. The results stay comparable only with the same values.
+
+If not, copy `config.example.json` to `/tmp/config.json`. Then change these fields:
 
 - `name`: a short label for this run. The report shows this label.
 - `endpoint`: see [Endpoint types](#endpoint-types).
@@ -107,7 +109,7 @@ This line means: measurement, load level 2 of 7, level value 2, 19 of 64 request
 | Column | Meaning |
 |---|---|
 | `seviye` | Load level: concurrent requests in `concurrency` mode, requests per second in `rate` mode |
-| `istek/s` | Completed requests per second |
+| `istek/s` | Requests per second. A warmup request that overlaps the measured window counts with the part inside the window, thus `istek/s` × output tokens = `çıkış tok/s`. |
 | `çıkış tok/s` | Output tokens per second for the full system |
 | `TTFT p50`, `TTFT p95` | Time to first token in ms |
 | `TPOT p50`, `TPOT p95` | Time per output token in ms |
@@ -333,9 +335,9 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `slo.e2e_ms` | 1000 (only for `embeddings` and `rerank`) | SLO for p95 end-to-end time. It replaces `slo.ttft_ms` and `slo.tpot_ms` for these kinds. |
 | `endpoint.verify_tls` | `true` | Set `false` for a self-signed certificate |
 | `endpoint.headers` | none | Extra HTTP headers, `{"Name": "value"}`. `${VAR}` is read from the environment. |
-| `endpoint.metrics_url` | `<endpoint>/metrics` | vLLM metrics URL |
+| `endpoint.metrics_url` | `<endpoint>/metrics` | vLLM metrics URL. It gets the API key and the headers only if it is the same server as the endpoint (scheme, host and port). |
 | `prometheus.enabled` | `true` | GPU data from the cluster Prometheus (DCGM). If not available, the result is a warning. |
-| `prometheus.url` | in-cluster Thanos | Only the in-cluster Thanos gets the service account token. For a different URL, put its bearer token in the `IBENCH_PROM_TOKEN` environment variable. |
+| `prometheus.url` | in-cluster Thanos | Only the in-cluster Thanos gets the service account token. For a different URL, put its bearer token in the `IBENCH_PROM_TOKEN` environment variable. A user name, a password or a query string in this URL is an error. |
 | `local_gpu` | `true` | GPU data from `nvidia-smi` on the machine that runs `ibench`. If not available, the result is a warning. |
 | `labels` | none | Free labels for this run, for example `{"gpu": "H100", "node_arch": "arm64", "quant": "fp8", "tp": "2"}`. At most 20 keys. A key has 1 to 40 characters of `a-z 0-9 _ . -`. A value has at most 120 characters. Ask the user for the values. Do not guess them. |
 | `extra_body` | none | Object merged into every chat request, for example `{"chat_template_kwargs": {"enable_thinking": false}, "temperature": 0}`. At most 16 KB. The keys `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `min_tokens`, `ignore_eos` are an error. |
@@ -451,6 +453,12 @@ Most messages are Turkish. Find the message text in this table.
 | `küme dışında çalışıyor: kümeden model listesi` | `serve` only: "Kümeden seç" works only when `ibench serve` runs in a pod | Enter the endpoint by hand |
 | `güncellenemedi` or `hazır olmadı` or `rollout ilerlemiyor` | `sweep` with `runtime: openshift`: the patch was refused (no permission: `openshift/rbac-sweep.yaml` is not applied), or the rollout did not become ready in `ready_timeout_s` | Tell the user. Do not apply RBAC yourself. |
 | `özgün argümanlar geri yüklenemedi` | `sweep` with `runtime: openshift`: the original args are not restored | Tell the user at once. The original args are in the first log line of the sweep. |
+| `içinde kullanıcı:parola veya sorgu` or `geçersiz: http:// veya https://` | An address in the config contains a secret, or it is not a valid `http(s)` address. Exit code `2`. | Remove the secret from the address. Use `IBENCH_API_KEY`, `endpoint.headers` or `IBENCH_PROM_TOKEN`. |
+| `adıyla erişim kapalı` | `serve` only, without `IBENCH_TOKEN`: the page was opened by a domain name that is not in `IBENCH_HOSTS` | Open it by IP address or `localhost`, or add the name to `IBENCH_HOSTS` |
+| `prefix cache'inden geldi` | Warning only. The server had the prompts in its cache. `TTFT` is too low. | Do not report the TTFT of that level. Remove `seed` from the config and measure again. |
+| `kararlı yüke ulaşmadan aşama bitti` | Warning only. The `rate` stage was too short. The latency and the SLO result can be too good. | Set `load.min_duration_s` to the value in the message and measure again |
+| `ölçüm gürültülü olabilir` | Warning only. A level below the SLO capacity was not in the SLO. | Tell the user. Measure again with more `requests_per_stage` before you report the capacity. |
+| `ısınma isteği başarısız` | Warning only. Warmup requests failed. They are not in `hata`. | Tell the user. Show the error in the message. |
 | `namespace ... izinli değil` | `serve` only: the namespace is not in `IBENCH_NAMESPACES` | Use a namespace from the list, or ask the administrator |
 | `Yetkisiz: IBENCH_TOKEN gerekli` | `serve` only: the API needs the token | Send `Authorization: Bearer <token>`, or open `/?token=<token>` once in the browser |
 | `max_model_len` in a warning | Input tokens + output tokens are more than the model limit. For `multiturn`: `turns × (input_tokens + output_tokens)` of the last turn. | Decrease `dataset.input_tokens` or `dataset.output_tokens` (or `dataset.turns`) |
@@ -479,12 +487,12 @@ Stop the mock server after the test.
 
 | Command | What it does |
 |---|---|
-| `./bin/ibench serve -addr :8080 -data /tmp/ibench-data` | Web interface with a form, live progress, run history and reports. Environment: `IBENCH_TOKEN` (the API needs this bearer token), `IBENCH_NAMESPACES` (allowed namespaces for `service`/`route`/`pod`; empty = all), `IBENCH_BEHIND_PROXY=1` (behind oauth-proxy: the run owner comes from `X-Forwarded-User`; only the owner or a user in `IBENCH_ADMINS` can stop or delete the run). |
+| `./bin/ibench serve -addr :8080 -data /tmp/ibench-data` | Web interface with a form, live progress, run history and reports. Environment: `IBENCH_TOKEN` (the API needs this bearer token), `IBENCH_HOSTS` (without a token: domain names that `serve` accepts; IP addresses, `localhost` and names without a dot always work), `IBENCH_NAMESPACES` (allowed namespaces for `service`/`route`/`pod`; empty = all), `IBENCH_BEHIND_PROXY=1` (behind oauth-proxy: the run owner comes from `X-Forwarded-User`; only the owner or a user in `IBENCH_ADMINS` can stop or delete the run). |
 | `./bin/ibench report run.json > report.html` | Makes the report again from a run file. `-o report.html` writes a file instead of stdout. |
 | `./bin/ibench report -f report.json > report.html` | Makes a custom report. See [Custom report](#custom-report). |
 | `./bin/ibench report -metrics` | Lists the metric names for `report.json` |
 | `./bin/ibench run -f config.json -fail-under 32` | CI gate: exit code `3` if the SLO capacity level is below 32, or if no level meets the SLO. See [Plan, CSV and gates](#plan-csv-and-gates). |
-| `./bin/ibench compare base.json new.json -max-drop 10` | Prints the base, the new value and the % change of SLO capacity, tok/s at the SLO, peak tok/s, and TTFT p95 / TPOT p95 at the shared levels. Exit code `3` if SLO capacity or tok/s at the SLO fell more than `-max-drop` % (default 10). Exit code `2` for a missing file or different load modes. |
+| `./bin/ibench compare old-run.json new-run.json -max-drop 10` | Prints the base, the new value and the % change of SLO capacity, tok/s at the SLO, peak tok/s, and TTFT p95 / TPOT p95 at the shared levels. Exit code `3` if SLO capacity or tok/s at the SLO fell more than `-max-drop` % (default 10). Exit code `2` for a missing file or different load modes. |
 | `./bin/ibench report -csv run1.json run2.json -o out.csv` | One CSV row for each run and load level. With `-f report.json`, the `metrics` of the file are extra columns. |
 | `./bin/ibench run -f multi.json -o outdir` | A config with `targets`. See [Procedure: measure several targets](#procedure-measure-several-targets). In `ibench serve`, `POST /api/runs` accepts the same config: each target becomes one stored run with the id `<group>-N`. A group is active until all targets are complete. A stop request for one run of the group stops the full group. |
 | `./bin/ibench sweep -f sweep.json -o outdir` | Starts a vLLM container one time for each flag variant and measures each. Needs podman or docker and a GPU on the same machine. Do not use this in a pod. In `matrix`, `true` adds the bare flag and `false` leaves the flag out (`"negate_false": true` in `server` gives `--no-<flag>`). |
@@ -494,7 +502,7 @@ Stop the mock server after the test.
 
 ## Web interface and API of `ibench serve`
 
-The UI is one file, `web/index.html`. Its code uses `esc()` for every run-derived string. Routes (all except `/`, `/healthz` and `/static/` need `IBENCH_TOKEN`; every `POST`/`DELETE` must come from the page itself, see `sameOrigin`):
+The UI is one file, `web/index.html`. Its code uses `esc()` for every run-derived string. Routes (all except `/`, `/healthz` and `/static/` need `IBENCH_TOKEN`; every `POST`/`DELETE` must come from the page itself, see `sameOrigin`; without a token and oauth-proxy the `Host` must be known, see `knownHost`):
 
 | Route | Meaning |
 |---|---|
@@ -505,7 +513,7 @@ The UI is one file, `web/index.html`. Its code uses `esc()` for every run-derive
 | `GET /api/runs/{id}`, `POST /api/runs/{id}/stop`, `DELETE /api/runs/{id}` | One run; stop (stops the whole group); delete |
 | `GET /api/runs/{id}/report[?download=1]`, `GET /api/compare?ids=a,b` | Report HTML; comparison report (max 8) |
 | `GET /api/runs/{id}/download` | Run JSON as an attachment |
-| `POST /api/runs/import` | Upload a run JSON (multipart `file` or raw body, max 50 MB). Decoded through the typed `Run` (`parseRunBytes`), new id, owner = uploader, secrets scrubbed, group dropped. `400` for an invalid file. |
+| `POST /api/runs/import` | Upload a run JSON (multipart `file` or raw body, max 20 MB). Decoded through the typed `Run` (`parseRunBytes`), new id, owner = uploader, secrets scrubbed, group dropped. `400` for an invalid file. |
 | `GET /api/metrics` | Metric catalog (`reportMetrics`) |
 | `POST /api/report` | Custom report: `{"title", "runs": ["id" or {"id","name"}], "metrics": [...]}`. Same validation as `report.json` (`buildReportView`): `400` for an unknown or repeated metric or for 0 or more than 8 runs, `404` for an unknown run. |
 | `GET/POST /api/datasets` | List / upload `.jsonl` datasets |
@@ -518,6 +526,9 @@ The form builds a group like this: no top-level `endpoint` (a shared `api_key` w
 - The embeddings and rerank benchmark is in `embed.go` (config helpers, request, validation, calibration, summary, CLI table). `engine.go` only has small hooks (`send`, `buildPool`, `calibrate`, `runLevel`, `meetsSLO`). A stage with `items_per_s` uses the E2E SLO; `recommend()` in `web/report.html` has the same rule as `meetsSLO()` in `engine.go`. Keep both in step. New code must not assume that `stage.ttft` is not `null`.
 - Named comparisons (`comparisons` of a multi-target config) are in `comparisons.go`: `parseComparisons` (called by `parseMulti`; reads no file), `loadComparisonFiles` (CLI only, before the run), `runComparisons` (reports and baseline gates) and the server handler `groupCompare`. The validation of `metrics`, `sections` and `plan` is `buildReportView`; do not copy its rules.
 - Capacity plan maths is in `capacity.go` and in `planSection()` in `web/report.html`. Keep both in step. The CLI gates and the CSV export are in `compare.go`.
+- Rates of a stage (`req_per_s`, `in_tok_per_s`, `items_per_s`) use `share()` in `engine.go`, output tokens use `tokensIn()`. A new rate must use one of them, or the columns of one row do not agree. The headline throughput in `web/report.html` is `out_tok_per_s`, as in the CLI and the capacity plan.
+- Do not change the values in `base.json`. Old and new results are then not comparable. `TestBaseConfig` checks them.
+- A request with credentials to an address other than the endpoint root must go through `metricsAuth()` (`urls.go`). A new address field in the config must be in `checkURLs()` and `scrubURLs()`.
 - `go vet ./...` and `go test ./...` must pass. The tests use the mock server. They need no GPU and no network.
 - `GOOS=windows go build -o /dev/null .` must pass too. CI builds for Windows and macOS; code that uses a Unix-only syscall goes into a `//go:build unix` file with a fallback (see `cpu_unix.go`, `cpu_other.go`).
 - Text that the user sees (web interface, report, command output) is Turkish.

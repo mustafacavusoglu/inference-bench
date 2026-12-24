@@ -44,7 +44,7 @@ func TestCompareWithoutIDs(t *testing.T) {
 	}
 	for _, u := range []string{"/api/compare", "/api/compare?ids=", "/api/compare?ids=,"} {
 		w := httptest.NewRecorder()
-		s.routes().ServeHTTP(w, httptest.NewRequest("GET", u, nil))
+		s.routes().ServeHTTP(w, httptest.NewRequest("GET", "http://localhost"+u, nil))
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d, 400 bekleniyordu", u, w.Code)
 		}

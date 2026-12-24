@@ -62,7 +62,7 @@ const itemsPer = run => run.config.api === "rerank" ? run.config.dataset.documen
 const lvl = (run, l) => run.config.load.mode === "concurrency" ? `c=${G(l)}` : `${G(l)} istek/s`;
 // measured stages sorted by level (load.search runs them out of order); of a level measured twice the last one
 const stages = run => { const m = new Map(); (run.stages || []).forEach(s => { if (s.ttft || (itemsRun(run) && s.e2e && s.items_per_s != null)) m.set(s.level, s); }); return [...m.values()].sort((a, b) => a.level - b.level); };
-const tok = s => s.steady_out_tok_per_s != null ? s.steady_out_tok_per_s : s.out_tok_per_s;   // steady when present
+const tok = s => s.out_tok_per_s;   // stage average: the one headline number, the same as in the CLI, summary.json, CSV and the plan; steady has its own line and column
 const maxBy = (a, fn) => a.reduce((b, x) => fn(x) > fn(b) ? x : b, a[0]);
 
 function recommend(run) {                      // port of bench.recommend: highest level whose every stage meets the SLO
@@ -502,11 +502,11 @@ function timeline(run, label) {
 
 function compareCharts(runs) {
   const xl = levelsOf(runs), out = [];
-  const steadyAll = runs.every(r => stages(r).every(s => s.steady_out_tok_per_s != null)), allItems = runs.every(itemsRun);
+  const allItems = runs.every(itemsRun);
   const specs = allItems ? [
     ["Throughput (öğe/s)", "öğe / s", s => s.items_per_s], ["Goodput %", "% istek", s => s.goodput_pct],
     ["E2E p95", "ms", s => g(s, "e2e", "p95"), "e2e_ms"], ["E2E p50", "ms", s => g(s, "e2e", "p50")]] : [
-    ["Throughput (çıkış tok/s)", "token / s", s => steadyAll ? s.steady_out_tok_per_s : s.out_tok_per_s],
+    ["Throughput (çıkış tok/s)", "token / s", tok],
     ["Goodput %", "% istek", s => s.goodput_pct],
     ["TTFT p95", "ms", s => g(s, "ttft", "p95"), "ttft_ms"], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95"), "tpot_ms"],
     ["Uçtan uca yanıt süresi p95", "saniye", s => g(s, "e2e", "p95") / 1000]];
@@ -646,6 +646,7 @@ const GLOSSARY = `
 <dt>TPOT</dt><dd>İlk token sonrası token başına ortalama süre: (E2E − TTFT) / (çıkış token − 1). Metnin akış hızı; 1000/TPOT = kullanıcının gördüğü tok/s.</dd>
 <dt>ITL</dt><dd>Ardışık iki stream parçası arası süre. p99 değeri akıştaki takılmaları gösterir.</dd>
 <dt>Prefill / Decode</dt><dd>Prefill girdinin tek seferde işlendiği, hesaplama ağırlıklı aşama; decode token'ların tek tek üretildiği, bellek bant genişliği ağırlıklı aşama. Sunucu değerleri vLLM /metrics histogramlarından alınır.</dd>
+<dt>Throughput, istek/s</dt><dd>Aşama ortalaması: ölçülen pencerede üretilen token ve işlenen istek, saniye başına. Pencereye taşan ısınma istekleri içeride kalan paylarıyla sayılır; bu yüzden istek/s × istek başına token = tok/s. "Kararlı" değer yalnız tüm yük açıkken geçen bölümdür, başlangıç ve bitiş hariçtir.</dd>
 <dt>Goodput</dt><dd>Hem TTFT hem TPOT SLO'sunu karşılayan isteklerin oranı. Ham throughput yerine kapasite planlamasında bu kullanılmalı.</dd>
 <dt>SLO içi kapasite</dt><dd>p95 TTFT ve p95 TPOT hedefin altında, hata oranı %1'in altında kalan en yüksek yük seviyesi.</dd>
 <dt>KV cache</dt><dd>Aktif isteklerin bağlamını tutan GPU belleği. %100'e yaklaşınca yeni istekler kuyrukta bekler veya preempt edilir.</dd>

@@ -163,7 +163,7 @@ Content-Type: application/json
 ` + fmt.Sprintf(uiRun, "x", "partial", "running") + `
 --b--
 `)
-	r := httptest.NewRequest("POST", "/api/runs/import", body)
+	r := httptest.NewRequest("POST", "http://localhost/api/runs/import", body)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary=b")
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, r)
@@ -194,7 +194,7 @@ Content-Type: application/json
 	if w := do(s, "POST", "/api/runs/import", good, http.Header{"Sec-Fetch-Site": {"cross-site"}}); w.Code != 403 {
 		t.Errorf("cross-site import: %d", w.Code)
 	}
-	big := httptest.NewRequest("POST", "/api/runs/import", strings.NewReader(strings.Repeat(" ", importLimit+10)))
+	big := httptest.NewRequest("POST", "http://localhost/api/runs/import", strings.NewReader(strings.Repeat(" ", importLimit+10)))
 	rec = httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, big)
 	if rec.Code != 400 {

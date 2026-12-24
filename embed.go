@@ -280,8 +280,8 @@ func (rn *Runner) calibrateItems(ctx context.Context) error {
 
 // summarizeItems turns the results of one level into a Stage. It reuses summarize for the window, the
 // error counts and the E2E distribution, then moves the numbers to the fields of these APIs: items_per_s,
-// e2e, goodput by E2E. Rates count the measured requests only (not the warmup wave), so
-// items_per_s = req_per_s × items per request, and in_tok_per_s uses the same requests.
+// e2e, goodput by E2E. Rates use the same window and the same share() of each request as req_per_s, so
+// items_per_s = req_per_s × items per request and in_tok_per_s = req_per_s × input tokens per request.
 func summarizeItems(level float64, res []Result, slo SLO) Stage {
 	s := summarize(level, res, slo)
 	if s.OK == 0 {
@@ -289,25 +289,26 @@ func summarizeItems(level float64, res []Result, slo SLO) Stage {
 	}
 	var good, items, in float64
 	for _, r := range res {
-		if r.Warm || !r.OK {
+		if !r.OK {
 			continue
 		}
-		items += float64(r.Out) // Result.Out = items in the answer
+		w := share(r, s.winStart, s.winEnd)
+		items += w * float64(r.Out) // Result.Out = items in the answer
 		if r.In > 0 {
-			in += float64(r.In)
+			in += w * float64(r.In)
 		}
-		if ms(r.Last.Sub(r.Arrival)) <= slo.E2Ems {
+		if !r.Warm && ms(r.Last.Sub(r.Arrival)) <= slo.E2Ems {
 			good++
 		}
 	}
-	dur := math.Max(s.DurationS, 1e-3)
+	dur := s.winS
 	s.ItemsPerS = ptr(round(items/dur, 2))
 	s.InTokPerS = round(in/dur, 1)
 	s.TotalTokPerS = s.InTokPerS
 	s.OutTokPerS, s.SteadyOutTokS, s.OutTokensMean = 0, nil, 0
 	s.TTFT, s.TTFO, s.TPOT, s.ITL, s.Decode, s.UserTokPerS = nil, nil, nil, nil, nil, nil
 	s.GoodputPct = round(good/float64(s.Requests)*100, 1)
-	s.GoodputRPS = round(good/dur, 3)
+	s.GoodputRPS = round(good/float64(s.OK)*s.ReqPerS, 3)
 	for i := range s.Samples { // [ttft, tpot, e2e, in, items]: no first token or per-token time here
 		s.Samples[i][0], s.Samples[i][1] = nil, nil
 	}

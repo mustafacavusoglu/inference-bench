@@ -93,7 +93,9 @@ func readRun(path string) (*Run, error) {
 		return nil, err
 	}
 	r := &Run{}
-	return r, json.Unmarshal(b, r)
+	err = json.Unmarshal(b, r)
+	scrubURLs(r)
+	return r, err
 }
 
 // active returns the live runner with this id (nil if none) and whether its start is still in progress.
@@ -220,7 +222,32 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/discover", s.discover)
 	mux.HandleFunc("GET /metrics", s.promMetrics) // behind IBENCH_TOKEN when it is set (requireToken)
 	mux.HandleFunc("POST /api/datasets", s.upload)
-	return sameOrigin(requireToken(mux, os.Getenv("IBENCH_TOKEN")))
+	return knownHost(sameOrigin(requireToken(mux, os.Getenv("IBENCH_TOKEN"))))
+}
+
+// knownHost stops DNS rebinding when nothing else authenticates the caller: a web page whose own name is made to
+// resolve to this machine is "same origin" for the browser, so sameOrigin cannot see it, but it still sends its own
+// name as Host. Allowed: IP addresses, localhost, names without a dot (a public site cannot have one) and
+// IBENCH_HOSTS. With IBENCH_TOKEN or oauth-proxy the page has no valid cookie, so any Host is fine.
+func knownHost(next http.Handler) http.Handler {
+	if os.Getenv("IBENCH_TOKEN") != "" || os.Getenv("IBENCH_BEHIND_PROXY") != "" {
+		return next
+	}
+	allowed := envList("IBENCH_HOSTS")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+		known := !strings.Contains(host, ".") || strings.HasSuffix(host, ".localhost") || net.ParseIP(host) != nil ||
+			slices.ContainsFunc(allowed, func(a string) bool { return strings.EqualFold(a, host) })
+		if !known && r.URL.Path != "/healthz" {
+			fail(w, 403, fmt.Sprintf("%q adıyla erişim kapalı: bu adı IBENCH_HOSTS ortam değişkenine ekleyin ya da IBENCH_TOKEN ayarlayın", host))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // sameOrigin refuses state-changing browser requests from another origin. SameSite cookies do not stop

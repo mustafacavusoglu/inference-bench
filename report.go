@@ -164,6 +164,7 @@ func parseRunBytes(b []byte, label string) (*Run, error) {
 	if len(probe.Config) == 0 || string(probe.Config) == "null" || len(probe.Stages) == 0 || string(probe.Stages) == "null" {
 		return nil, fmt.Errorf("%s: run dosyası değil (config/stages yok)", label)
 	}
+	scrubURLs(r)
 	return r, nil
 }
 

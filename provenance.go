@@ -89,10 +89,13 @@ func truncRunes(s string, n int) string {
 // serverInfo asks the vLLM server for its version (GET /version) and KV cache configuration
 // (/metrics). Both are optional: every error is ignored.
 func serverInfo(ctx context.Context, c *http.Client, root, metricsURL string, auth reqAuth) (version string, cache map[string]string) {
-	get := func(u string, limit int64) ([]byte, error) {
+	get := func(u string, auth reqAuth, limit int64) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+		if err != nil {
+			return nil, err
+		}
 		resp, err := c.Do(withAuth(req, auth))
 		if err != nil {
 			return nil, err
@@ -103,7 +106,7 @@ func serverInfo(ctx context.Context, c *http.Client, root, metricsURL string, au
 		}
 		return io.ReadAll(io.LimitReader(resp.Body, limit))
 	}
-	if b, err := get(root+"/version", 4<<10); err == nil {
+	if b, err := get(root+"/version", auth, 4<<10); err == nil {
 		var v struct {
 			Version string `json:"version"`
 		}
@@ -112,7 +115,7 @@ func serverInfo(ctx context.Context, c *http.Client, root, metricsURL string, au
 		}
 	}
 	if metricsURL != "" {
-		if b, err := get(metricsURL, 32<<20); err == nil {
+		if b, err := get(metricsURL, metricsAuth(root, metricsURL, auth), 32<<20); err == nil {
 			cache = cacheConfigFrom(string(b))
 		}
 	}

@@ -50,10 +50,14 @@ func TestPromTokenNotSentToCustomURL(t *testing.T) {
 }
 
 func TestMetadataAddressBlocked(t *testing.T) {
-	for _, u := range []string{"http://169.254.169.254/latest/meta-data/", "http://[fd00:ec2::254]/", "http://[fe80::1]/"} {
-		_, err := newClient(Endpoint{VerifyTLS: true}, 1, 2*time.Second).Get(u)
-		if err == nil || !strings.Contains(err.Error(), "metadata") {
-			t.Errorf("%s: %v", u, err)
+	_, err := newClient(Endpoint{VerifyTLS: true}, 1, 2*time.Second).Get("http://169.254.169.254/latest/meta-data/")
+	if err == nil || !strings.Contains(err.Error(), "metadata") {
+		t.Errorf("client: %v", err)
+	}
+	// called directly: on a machine without IPv6 the socket fails before the check runs
+	for _, a := range []string{"169.254.169.254:80", "[fd00:ec2::254]:80", "[fe80::1]:80", "[64:ff9b::a9fe:a9fe]:80"} {
+		if denyMetadata("tcp", a, nil) == nil {
+			t.Errorf("%s must be refused", a)
 		}
 	}
 	s, _ := newServer(t.TempDir())
@@ -180,6 +184,7 @@ func TestIBenchToken(t *testing.T) {
 
 func do(s *server, method, path, body string, h http.Header) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Host = "localhost:8080" // httptest's example.com is refused by knownHost
 	for k, v := range h {
 		r.Header[k] = v
 	}

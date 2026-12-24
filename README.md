@@ -100,7 +100,7 @@ Dikkat edilecekler:
 | `ibench report -f report.json > report.html` | Özel rapor: hangi run dosyaları ve hangi metrikler. Bkz. [Özel rapor](#özel-rapor). |
 | `ibench report -metrics` | `report.json` içinde kullanılabilen metrik adlarını listeler. |
 | `ibench report -csv run1.json [run2.json ...] [-o x.csv]` | HTML yerine CSV: run × seviye başına bir satır. `-f report.json` ile birlikte kullanılırsa `metrics` listesi de sütun olur. |
-| `ibench compare base.json new.json [-max-drop 10]` | İki run'ı karşılaştırır (vLLM/model yükseltmesi sonrası CI için). SLO kapasitesi veya SLO'daki tok/s %N'den fazla düşerse çıkış kodu 3. |
+| `ibench compare old-run.json new-run.json [-max-drop 10]` | İki run'ı karşılaştırır (vLLM/model yükseltmesi sonrası CI için). SLO kapasitesi veya SLO'daki tok/s %N'den fazla düşerse çıkış kodu 3. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Sahte vLLM sunucusu: streaming, batching yavaşlaması, KV cache, `/metrics`. GPU olmadan aracı denemek için. |
 | `ibench version` (`-v`, `--version`) | Sürüm. |
 | `ibench help` (`-h`, `--help`) | Kullanım özeti, çıkış kodu 0. |
@@ -158,7 +158,7 @@ Raporu özelleştirmek için run dosyalarını ve görmek istediğin metrikleri 
 
 ```bash
 ./bin/ibench run -f config.json -o run.json -fail-under 32          # SLO kapasitesi 32'nin altındaysa (ya da hiç seviye SLO'da değilse) çıkış 3
-./bin/ibench compare base.json run.json -max-drop 10                  # vLLM / model yükseltmesi sonrası gerileme kontrolü
+./bin/ibench compare old-run.json run.json -max-drop 10               # vLLM / model yükseltmesi sonrası gerileme kontrolü
 ```
 
 `compare`, taban ve yeni run için SLO içi kapasite seviyesini, SLO'daki tok/s'yi, tepe tok/s'yi ve ortak seviyelerdeki TTFT p95 ile TPOT p95 değerlerini yan yana ve yüzde değişimle basar. SLO kapasitesi veya SLO'daki tok/s `-max-drop` yüzdesinden (varsayılan 10) fazla düşerse (yeni run'da hiç SLO içi seviye kalmaması dahil) çıkış kodu 3 olur; gecikme satırları bilgi içindir. Yük kipleri farklıysa ya da dosya okunamazsa çıkış kodu 2.
@@ -248,7 +248,7 @@ Aynı config hem modelleri ölçüp hem de seçilen modeller arasında birkaç a
 - **Geçmiş satırı işlemleri.** "Aynı ayarla tekrar çalıştır": kayıtlı config'i yeniden yollar. API anahtarı ve header değerleri kaydedilmediği için küçük bir pencere bunları sorar (header adları hazır gelir, değeri yazın ya da satırı silin). "Forma kopyala": formu run'ın config'iyle doldurur (anahtar ve header değerleri boş kalır). "Rapor indir" (HTML) ve "JSON indir" (run dosyası) bağlantıları dosya olarak iner.
 - **Arama ve sayfalama.** Arama kutusu ad, model, etiket (`anahtar=değer`), sahip, id ve grup adında arar. Liste sayfa başına 50 satırdır. Sunucu liste öğelerini dosya adı + değişiklik zamanı + boyuta göre bellekte tutar; 10 sn'lik yenilemede bütün run dosyaları yeniden okunmaz. Çalışan run bellekten okunur.
 - **Özel rapor.** Geçmişte 1–8 test seçip "Özel rapor…" düğmesine basın: başlık, her test için rapordaki etiket ve metrik kataloğundan metrikler seçilir (hiç metrik seçilmezse varsayılan rapor). Rapor yeni sekmede açılır. `ibench report -f report.json` ile aynı doğrulama çalışır.
-- **Run içe aktarma.** "Run içe aktar" CLI veya Job çıktısı bir run JSON'unu yükler (en fazla 50 MB). Dosya `Run` tipiyle okunur: `config` ve `stages` olmalı, sayısal alanda metin olamaz, `status` `done`/`failed`/`stopped`/`running`/`queued` olmalı. Dosya yeni bir id alır, sahibi yükleyen olur, `api_key` ve header değerleri silinir, grup bağlantısı kaldırılır. `running`/`queued` olan dosya `stopped` kaydedilir (uyarıyla).
+- **Run içe aktarma.** "Run içe aktar" CLI veya Job çıktısı bir run JSON'unu yükler (en fazla 20 MB). Dosya `Run` tipiyle okunur: `config` ve `stages` olmalı, sayısal alanda metin olamaz, `status` `done`/`failed`/`stopped`/`running`/`queued` olmalı. Dosya yeni bir id alır, sahibi yükleyen olur, `api_key` ve header değerleri silinir, grup bağlantısı kaldırılır. `running`/`queued` olan dosya `stopped` kaydedilir (uyarıyla).
 
 Yeni API yolları (hepsi `IBENCH_TOKEN` ve aynı-site korumasının arkasındadır):
 
@@ -413,7 +413,9 @@ RAG için embedding ve reranker modelleri de vLLM'de sunulur. `"api": "embedding
 **İstemci tarafı (seviye başına)**
 
 - TTFT, TTFO (reasoning modellerde ilk reasoning-dışı token), TPOT, ITL (chunk aralıklarının birleşik dağılımı), E2E: ortalama / p50 / p90 / p95 / p99.
-- Output, input ve toplam tok/s; steady-state output tok/s (ilk token akmaya başladıktan son ölçülen isteğin gönderilmesine kadar olan pencere; ramp-up ve kuyruk hariç); requests/s. Pencereye taşan ısınma isteklerinin token'ları da throughput'a sayılır.
+- Output, input ve toplam tok/s; steady-state output tok/s (ilk token akmaya başladıktan son ölçülen isteğin gönderilmesine kadar olan pencere; ramp-up ve kuyruk hariç); requests/s. Pencereye taşan ısınma istekleri istek/s'ye, giriş ve çıkış tok/s'ye pencerenin içinde kalan paylarıyla sayılır (sunucu o sırada onlarla da uğraşır). Bu yüzden bir satırda istek/s × ortalama token = tok/s ve kararlı yükte eşzamanlılık / E2E ≈ istek/s olur. Embedding/rerank'te öğe/s de aynı kuralla hesaplanır.
+- Rapor, CLI tablosu, CSV, `summary.json` ve kapasite planındaki throughput hep aşama ortalamasıdır (`out_tok_per_s`). Kararlı bölümün değeri (`steady_out_tok_per_s`) grafikte ayrı bir çizgi, seviye tablosunda ayrı bir sütundur.
+- 0.4.1 öncesi sürümler ısınma isteklerini istek/s, giriş tok/s, goodput istek/s ve öğe/s'ye saymıyordu; yüksek eşzamanlılıkta bu değerler %20'ye kadar düşüktür. O run'ları yeni run'larla bu metriklerde karşılaştırma. TTFT ve çıkış tok/s etkilenmez; TPOT ve E2E yalnız `ignore_eos` kapalıyken biraz düşüktür (kısa yanıtlarda daha çok).
 - Goodput: hem TTFT hem TPOT SLO'sunu karşılayan isteklerin yüzdesi.
 - İstek hızı modunda istemci tarafı kuyruk süresi (`client_queue`, max_concurrency yuvası beklenirken geçen süre). Coordinated omission olmasın diye TTFT, TTFO ve E2E bu modda planlanan varış anından sayılır; bu bekleme onlara dahildir. SLO, goodput ve öneri kullanıcının gördüğünü kullanır.
 - Akış `[DONE]` ya da bir `finish_reason` gelmeden kapanırsa istek hatadır ("akış yarıda kesildi"). `ignore_eos` açıkken sunucu `usage`'da `max_tokens`'tan az token bildirirse istek de hatadır ("ignore_eos uygulanmadı"). Kalibrasyon isteği bu yüzden başarısız olursa `ignore_eos` kapatılır ve uyarı verilir.
@@ -449,8 +451,17 @@ Prometheus/DCGM yoksa (tek makine, docker/podman, WSL, dizüstü) `ibench`, çal
 
 - Monotonic clock kullanılır.
 - TTFT = isteğin gönderilmesi (istek hızı modunda planlanan varış anı) → ilk boş olmayan content/reasoning chunk'ı. Yalnızca role içeren ve usage chunk'ları sayılmaz.
-- E2E son content chunk'ında biter.
+- E2E son content chunk'ında biter; model yanıtı kendisi bitirdiyse `finish_reason` chunk'ında. Yanıtı bitiren token'ın metni yoktur ama `usage` onu sayar, süresi alınmazsa TPOT düşük çıkar.
 - Token sayıları sunucunun `usage` alanından alınır.
+
+**Ölçüm kalitesi uyarıları**
+
+Sayılar doğru olsa da koşullar okuyanı yanıltacaksa run dosyasına ve rapora uyarı yazılır:
+
+- **Prefix cache:** ortak önek istenmediği halde istemler vLLM prefix cache'inden geliyor. Prefill atlandığı için TTFT olduğundan düşüktür. En sık nedeni aynı `seed` ile tekrar ölçmektir: `seed`'i kaldır ya da vLLM'i yeniden başlat.
+- **Kısa istek/s aşaması:** istekler bir isteğin süresinin 3 katından kısa bir süre boyunca gönderildi. Aşırı yüklü bir sunucu bile bu sürede SLO içinde görünebilir: `load.min_duration_s` ver.
+- **Kapasitenin altında SLO dışı seviye:** önerilen seviyeden daha düşük bir seviye SLO'yu karşılamadı; ölçüm gürültülü olabilir.
+- **Başarısız ısınma istekleri:** hata sayısına girmedikleri için ayrıca yazılır.
 
 ## Rapor
 
@@ -471,6 +482,14 @@ Tek HTML dosyası; plotly gömülü olduğu için air-gapped ortamda da açılı
 - "Ne anlama geliyor" bölümü TTFT'nin hangi payının vLLM dışında geçtiğini söyler. Karşılaştırma tablosunda etiket sütunu vardır.
 
 ## Config örneği
+
+**Referans ölçüm: `base.json`.** Aynı makinedeki vLLM (`http://localhost:8000`) için hazır config: synthetic, 512 giriş / 256 çıkış token (sapmasız), 1-64 eşzamanlı istek, seviye başına 100 istek, SLO 2000 ms TTFT / 100 ms TPOT. Model adı boştur, `/v1/models`'taki ilk model ölçülür.
+
+```bash
+./bin/ibench run -f base.json -o base-run.json -html base-report.html
+```
+
+Sonuçlar birbiriyle ancak aynı token sayıları, seviyeler ve SLO ile karşılaştırılabilir; bu yüzden değerleri değiştirme, farklı bir senaryo için dosyayı kopyala. Port farklıysa `endpoint.url` ile `endpoint.metrics_url`'i birlikte değiştir. `seed` bilerek yazılmamıştır: sabit seed ikinci ölçümü prefix cache'ten geçirir.
 
 `ibench run -f config.json` için. Burada yalnızca önemli alanlar var; gerisi varsayılanla gelir (synthetic 512/256 token, seviyeler 1..64, seviye başına 100 istek, SLO 2000 ms TTFT / 100 ms TPOT).
 
@@ -625,6 +644,8 @@ Arayüzde endpoint tipi `Service`, name `ibench-mock`, namespace `inference-benc
 - DCGM 15-30 saniyede bir scrape edilir. Her seviyeyi en az 60 saniye sürecek şekilde ayarla, yoksa GPU grafiği boş veya gürültülü çıkar.
 - Uygulama `thanos-querier.openshift-monitoring.svc:9091`'e ServiceAccount token'ı ile gider; `cluster-monitoring-view` yetkisi `rbac.yaml`'da bağlıdır.
 - ServiceAccount token'ı yalnızca bu yerleşik Thanos adresine gönderilir. Özel bir `prometheus.url`'e token gitmez; `ibench run` için `IBENCH_PROM_TOKEN` ver (run dosyasına yazılmaz).
+- `endpoint.url`, `endpoint.metrics_url` ve `prometheus.url` içinde `kullanıcı:parola@` ya da `?token=` kabul edilmez: adresler run dosyasına ve rapora yazılır.
+- `api_key` ve `endpoint.headers`, `metrics_url`'e yalnızca adres endpoint ile aynı sunucuysa (şema, host, port) gönderilir. LiteLLM anahtarı arkadaki vLLM'in `/metrics`'ine gitmez.
 
 ### Erişim kontrolü
 
@@ -633,6 +654,7 @@ Arayüzde endpoint tipi `Service`, name `ibench-mock`, namespace `inference-benc
 | `IBENCH_BEHIND_PROXY=1` | `deployment.yaml`'da ayarlı. Testin sahibi `X-Forwarded-User` header'ından (oauth-proxy `--pass-user-headers`) alınır ve geçmiş listesinde görünür. Testi yalnızca sahibi veya `IBENCH_ADMINS` içindeki bir kullanıcı durdurabilir/silebilir. Sahibi olmayan testi (lokal kullanım) herkes değiştirebilir. Bu yalnızca Service ve NetworkPolicy sadece proxy portunu (8443) açtığı için güvenlidir; 8080'i dışarı açma. |
 | `IBENCH_ADMINS=a,b` | Her testi durdurup silebilen kullanıcılar. |
 | `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoint'leri yalnızca bu namespace'lerde (arayüz ve API). Boş = her namespace (eski davranış). Düz `url` sınırlanmaz. "Kümeden seç"i (`/api/discover`) de sınırlar. |
+| `IBENCH_HOSTS=ad1,ad2` | Yalnızca `IBENCH_TOKEN` ve `IBENCH_BEHIND_PROXY` yokken: `serve`'in hangi alan adlarıyla açılabileceği. IP adresleri, `localhost` ve noktasız adlar (`http://ibench:8080`) her zaman açıktır, başka bir ad `403` alır. DNS rebinding'i önler: kötü niyetli bir web sayfası kendi alan adını bu makineye yönlendirip testleri okuyamaz ya da silemez. |
 | `IBENCH_TOKEN=...` | OpenShift dışında: her `/api` isteği `Authorization: Bearer <token>` ister. Tarayıcıda bir kez `/?token=<token>` aç (veya arayüz sorunca gir); cookie'de saklanır. |
 
 `serve`, loopback dışı bir adreste `IBENCH_TOKEN` ve `IBENCH_BEHIND_PROXY` olmadan dinlerse uyarı yazar. Bağlantı-yerel adreslere (bulut metadata `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`) istek `serve` ve `run` için her zaman reddedilir.
@@ -819,12 +841,14 @@ Tek config'le üç model ölçülüp `comparisons` ile karşılaştırıldı (ö
 - `gpu_local.go`: yerel `nvidia-smi` GPU telemetrisi
 - `nethealth.go`: ağ ölçümü ve istemci sağlığı (CPU, bayt, zamanlayıcı gecikmesi)
 - `provenance.go`: etiketler, istemci bilgisi, vLLM sürümü ve cache ayarı
+- `quality.go`: ölçüm kalitesi uyarıları
+- `urls.go`: config'teki adreslerin kuralları (gizli bilgi, anahtarın gideceği sunucu)
 - `.github/workflows/build.yml`: her push'ta test + çok platformlu binary build
 - `web/`: `index.html`, `report.html`, `plotly.min.js`
 - `assets/sharegpt.jsonl`: gömülü ShareGPT alt kümesi
 - `openshift/`: OpenShift manifest'leri
 - `Dockerfile`: çok aşamalı imaj
 - `bin/`: hazır Linux binary'leri (amd64, arm64) ve mimari seçen `ibench` sarmalayıcısı
-- `AGENTS.md`: yapay zekâ ajanları için kullanım ve geliştirme talimatları; `config.example.json`: kopyalanacak örnek config; `report.example.json`: örnek özel rapor dosyası
+- `AGENTS.md`: yapay zekâ ajanları için kullanım ve geliştirme talimatları; `config.example.json`: kopyalanacak örnek config; `base.json`: localhost vLLM için referans ölçüm config'i; `report.example.json`: örnek özel rapor dosyası
 - `Makefile`: `make dist` ile `bin/` altını yeniden üretir
 - `tools/prepare_sharegpt.py`: ShareGPT alt kümesini hazırlayan yardımcı betik

@@ -170,6 +170,9 @@ func parseConfig(b []byte) (Config, error) {
 		}
 	}
 	c.applyAPIDefaults()
+	if c.Endpoint.Type == "service" || c.Endpoint.Type == "route" {
+		c.Endpoint.URL = "" // found by name: a leftover url is not used, and must not be stored or shown as the target
+	}
 	return c, c.validate()
 }
 
@@ -188,8 +191,6 @@ func (c Config) validate() error {
 		return errors.New("endpoint.type: litellm | service | route | pod | url")
 	case c.Endpoint.Type == "litellm" && c.Model == "" && len(c.Models) == 0:
 		return errors.New("LiteLLM için model adı gerekli")
-	case hasURLSecret(c.Endpoint.URL) || hasURLSecret(c.Endpoint.MetricsURL):
-		return errors.New("endpoint.url / metrics_url içinde kullanıcı:parola veya sorgu (?token=...) olmasın: run dosyasına yazılır. api_key veya headers kullanın")
 	case c.Endpoint.Port < 1 || c.Endpoint.Port > 65535:
 		return errors.New("endpoint.port 1-65535 olmalı")
 	case !in(c.Endpoint.Scheme, "http", "https"):
@@ -226,6 +227,9 @@ func (c Config) validate() error {
 		return errors.New("SLO değerleri pozitif olmalı")
 	case strings.ContainsAny(c.Prometheus.GPUSelector, "{}"):
 		return errors.New("gpu_selector süslü parantez içeremez")
+	}
+	if err := c.checkURLs(); err != nil {
+		return err
 	}
 	if err := validateHeaders(c.Endpoint.Headers); err != nil {
 		return err
@@ -272,6 +276,7 @@ type ServerStats struct {
 	TTFTms      *float64 `json:"ttft_ms"`
 	E2Ems       *float64 `json:"e2e_ms"`
 	PrefixHit   *float64 `json:"prefix_hit_pct"`
+	prefixStage bool     // PrefixHit is of this stage (counters), not the server-wide gauge of old vLLM versions
 	Preemptions *float64 `json:"preemptions"`
 	KVMax       *float64 `json:"kv_cache_max_pct"`
 	KVMean      *float64 `json:"kv_cache_mean_pct"`
@@ -324,9 +329,12 @@ type Stage struct {
 	Client        *ClientStats `json:"client"`     // load generator health during this stage
 	NetworkMs     *float64     `json:"network_ms"` // client TTFT mean - server TTFT mean (>= 0); null without server TTFT
 	sendTTFT      float64      // mean TTFT counted from the real send (not the scheduled arrival)
-	ByModel       []ModelStat  `json:"by_model,omitempty"`      // config.models: per-model breakdown (workload.go)
-	ToolCallPct   *float64     `json:"tool_call_pct,omitempty"` // with tools: % of OK requests whose answer had tool_calls
-	ByTurn        []TurnStats  `json:"by_turn,omitempty"`       // multiturn only: one entry per turn of the session
+	winS          float64      // measured window in seconds, not rounded (duration_s)
+	winStart      time.Time    // start of that window
+	winEnd        time.Time
+	ByModel       []ModelStat `json:"by_model,omitempty"`      // config.models: per-model breakdown (workload.go)
+	ToolCallPct   *float64    `json:"tool_call_pct,omitempty"` // with tools: % of OK requests whose answer had tool_calls
+	ByTurn        []TurnStats `json:"by_turn,omitempty"`       // multiturn only: one entry per turn of the session
 	// ItemsPerS: texts (embeddings) or documents (rerank) per second; set only by api embeddings/rerank,
 	// whose stages have no ttft/tpot (embed.go). meetsSLO uses it to pick the E2E SLO.
 	ItemsPerS *float64 `json:"items_per_s,omitempty"`
@@ -541,7 +549,7 @@ func resolve(ctx context.Context, ep Endpoint) (root, metrics string, err error)
 		root = strings.TrimSpace(ep.URL)
 	}
 	root = trailingV1.ReplaceAllString(strings.TrimRight(root, "/"), "")
-	metrics = ep.MetricsURL
+	metrics = strings.TrimSpace(ep.MetricsURL)
 	if metrics == "" && ep.Type != "litellm" {
 		metrics = root + "/metrics"
 	}
@@ -743,7 +751,7 @@ func probe(ctx context.Context, ep Endpoint) (ProbeResult, error) {
 	res := ProbeResult{BaseURL: root, Models: models, MaxModelLen: maxLen}
 	if metrics != "" {
 		res.MetricsURL = &metrics
-		m, _ := scrape(ctx, c, metrics, authOf(ep))
+		m, _ := scrape(ctx, c, metrics, metricsAuth(root, metrics, authOf(ep)))
 		_, res.MetricsOK = m["vllm:num_requests_running"]
 	}
 	return res, nil
@@ -783,7 +791,10 @@ func parseMetrics(text string) map[string][]float64 {
 func scrape(ctx context.Context, c *http.Client, u string, auth reqAuth) (map[string][]float64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := c.Do(withAuth(req, auth))
 	if err != nil {
 		return nil, err
@@ -854,6 +865,7 @@ func serverDelta(a, b map[string][]float64) *ServerStats {
 	}
 	if dq := delta("vllm:prefix_cache_queries_total", "vllm:prefix_cache_queries"); dq > 0 {
 		s.PrefixHit = ptr(round(delta("vllm:prefix_cache_hits_total", "vllm:prefix_cache_hits")/dq*100, 1))
+		s.prefixStage = true
 	} else if v := mget(b, mean, "vllm:gpu_prefix_cache_hit_rate"); v != nil {
 		s.PrefixHit = ptr(round(*v*100, 1))
 	}
@@ -912,6 +924,17 @@ func tokensIn(r Result, lo, hi time.Time) float64 {
 	return 0
 }
 
+// share is the part (0..1) of r's lifetime [Start, Last] inside [lo, hi]. A warmup request that is still
+// running when the measured window opens counts by this part in the per-second rates: the server works on
+// it during the window, so leaving it out makes req/s too low (up to 20% at high concurrency).
+func share(r Result, lo, hi time.Time) float64 {
+	span := r.Last.Sub(r.Start)
+	if span <= 0 {
+		return 1
+	}
+	return max(0, float64(minT(r.Last, hi).Sub(maxT(r.Start, lo)))/float64(span))
+}
+
 func summarize(level float64, res []Result, slo SLO) Stage {
 	s := Stage{Level: level, ErrorSamples: []ErrCount{}, Samples: [][]any{}}
 	errs := map[string]int{}
@@ -963,19 +986,22 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 		}
 	}
 	dur := t1.Sub(t0).Seconds()
-	// Throughput counts every token streamed inside the window, also from warmup requests that overlap it
-	// (they keep the server busy while the measured ones run). The steady window [first token, last
-	// measured start] leaves out the start-up before any token arrives and the tail after the last send.
+	// Rates (req/s, input and output tok/s) count all work inside the window, also from warmup requests that
+	// overlap it (they keep the server busy while the measured ones run), so in one table row
+	// req/s × mean tokens = tok/s. The steady window [first token, last measured start] leaves out the
+	// start-up before any token arrives and the tail after the last send.
 	steadyLo := maxT(t0, firstTok)
-	var winOut, winIn, steadyTok float64
+	var winReq, winOut, winIn, steadyTok float64
 	for _, r := range res {
 		if !r.OK {
 			continue
 		}
 		winOut += tokensIn(r, t0, t1)
 		steadyTok += tokensIn(r, steadyLo, lastStart)
-		if r.In >= 0 && !r.First.Before(t0) && !r.First.After(t1) { // prefill done by First
-			winIn += float64(r.In)
+		w := share(r, t0, t1)
+		winReq += w
+		if r.In >= 0 {
+			winIn += w * float64(r.In)
 		}
 	}
 	var outTok, inTok, nIn, good float64
@@ -1018,8 +1044,9 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 	}
 	n := float64(len(ok))
 	s.sendTTFT = sendFT / n
+	s.winS, s.winStart, s.winEnd = dur, t0, t1
 	s.DurationS = round(dur, 2)
-	s.ReqPerS = round(n/dur, 3)
+	s.ReqPerS = round(winReq/dur, 3)
 	s.OutTokPerS = round(winOut/dur, 1)
 	s.InTokPerS = round(winIn/dur, 1)
 	s.TotalTokPerS = round((winIn+winOut)/dur, 1)
@@ -1036,7 +1063,7 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 		s.UserTokPerS = ptr(round(1000/s.TPOT.P50, 1))
 	}
 	s.GoodputPct = round(good/float64(s.Requests)*100, 1)
-	s.GoodputRPS = round(good/dur, 3)
+	s.GoodputRPS = round(good/n*winReq/dur, 3)
 	return s
 }
 
@@ -1269,6 +1296,7 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 		Error json.RawMessage `json:"error"`
 	}
 	chunks, finished, usage := 0, false, false
+	var end time.Time // arrival of the finish_reason chunk
 	r.Turn = rq.Turn
 	var text strings.Builder
 	for sc.Scan() {
@@ -1295,7 +1323,9 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 			r.In, r.Out, usage = ch.Usage.PromptTokens, ch.Usage.CompletionTokens, true
 		}
 		for _, c := range ch.Choices {
-			finished = finished || (c.FinishReason != nil && *c.FinishReason != "")
+			if c.FinishReason != nil && *c.FinishReason != "" {
+				finished, end = true, now
+			}
 			d := c.Delta
 			tool := len(d.ToolCalls) > 0 && string(d.ToolCalls) != "null" // tool_call deltas are answer tokens (TTFT)
 			answer := d.Content != "" || tool
@@ -1340,6 +1370,11 @@ func (rn *Runner) send(ctx context.Context, rq Req, ignoreEOS bool, arrival time
 	}
 	if r.Out == 0 {
 		r.Out = chunks
+	}
+	// The last token of a natural stop (EOS) has no text: it comes as an empty chunk with a finish_reason, but
+	// usage counts it. Without its time TPOT and E2E are too low (a 2-token answer would have TPOT 0).
+	if usage && end.After(r.Last) {
+		r.Last = end
 	}
 	r.Text = text.String()
 	// With ignore_eos the server must produce exactly max_tokens; fewer means it stopped early
@@ -1479,7 +1514,7 @@ func (rn *Runner) scrapeNow(ctx context.Context) map[string][]float64 {
 	if rn.metricsURL == "" {
 		return nil
 	}
-	m, err := scrape(ctx, rn.client, rn.metricsURL, rn.auth)
+	m, err := scrape(ctx, rn.client, rn.metricsURL, metricsAuth(rn.root, rn.metricsURL, rn.auth))
 	rn.metricsMu.Lock()
 	defer rn.metricsMu.Unlock()
 	if err == nil {
@@ -1574,6 +1609,7 @@ func (rn *Runner) setupPrometheus(ctx context.Context) string {
 	if !p.Enabled {
 		return ""
 	}
+	p.URL = strings.TrimSpace(p.URL)
 	if p.URL == "" && saToken() == "" {
 		return "GPU telemetrisi atlandı: küme içinde değil ve Prometheus URL'i verilmedi"
 	}
@@ -2022,6 +2058,9 @@ func (rn *Runner) execute(ctx context.Context) error {
 			})
 		}
 		networkShare(&s)
+		for _, w := range stageWarnings(cfg, rn.run.Calibration, &s, results) { // quality.go
+			rn.warn(w)
+		}
 		if rn.smi != nil {
 			s.GPU = rn.smiStage(w0, w1)
 		}
@@ -2067,12 +2106,9 @@ func (rn *Runner) execute(ctx context.Context) error {
 			rn.run.update(func() { rn.run.Stages[i].GPU = g })
 		}
 	}
+	if w := capacityGapWarning(rn.run); w != "" {
+		rn.warn(w)
+	}
 	rn.run.update(func() { rn.run.Progress.Phase = "bitti" })
 	return nil
-}
-
-// hasURLSecret: user:password or a query string in a URL would be stored in the run file as it is.
-func hasURLSecret(raw string) bool {
-	u, err := url.Parse(raw)
-	return err == nil && (u.User != nil || u.RawQuery != "")
 }

@@ -100,7 +100,7 @@ Notes:
 | `ibench report -f report.json > report.html` | Custom report: which run files and which metrics. See [Custom report](#custom-report). |
 | `ibench report -metrics` | Lists the metric names you can use in `report.json`. |
 | `ibench report -csv run1.json [run2.json ...] [-o x.csv]` | CSV instead of HTML: one row per run x level. With `-f report.json`, the `metrics` list become columns too. |
-| `ibench compare base.json new.json [-max-drop 10]` | Compares two runs (for CI after a vLLM or model upgrade). Exit code 3 if SLO capacity or tok/s at the SLO fell by more than N %. |
+| `ibench compare old-run.json new-run.json [-max-drop 10]` | Compares two runs (for CI after a vLLM or model upgrade). Exit code 3 if SLO capacity or tok/s at the SLO fell by more than N %. |
 | `ibench mock [-addr :8000] [-model mock-model] [-speed 1]` | Fake vLLM server: streaming, batching slowdown, KV cache, `/metrics`. For trying the tool without a GPU. |
 | `ibench version` (`-v`, `--version`) | Version. |
 | `ibench help` (`-h`, `--help`) | Usage summary, exit code 0. |
@@ -158,7 +158,7 @@ To customise the report, write the run files and the metrics you want to see int
 
 ```bash
 ./bin/ibench run -f config.json -o run.json -fail-under 32     # exit 3 if SLO capacity < 32 (or no level meets the SLO)
-./bin/ibench compare base.json run.json -max-drop 10            # regression check after a vLLM / model upgrade
+./bin/ibench compare old-run.json run.json -max-drop 10         # regression check after a vLLM / model upgrade
 ```
 
 `compare` prints SLO capacity level, tok/s at the SLO, peak tok/s, and TTFT p95 and TPOT p95 at the shared levels for the base and the new run, with the percent change. If SLO capacity or tok/s at the SLO fell by more than `-max-drop` percent (default 10; this includes a new run with no level in the SLO), the exit code is 3. The latency rows are for information only. Different load modes or an unreadable file give exit code 2.
@@ -250,7 +250,7 @@ The UI text is Turkish; button names are given in quotes.
 - **History row actions.** "Aynı ayarla tekrar çalıştır" (run again with the same settings) posts the stored config again. The API key and header values are not stored, so a small dialog asks for them (the header names are prefilled; type the value or delete the line). "Forma kopyala" (copy to form) fills the form from the run's config (key and header values stay empty). "Rapor indir" (HTML) and "JSON indir" (the run file) are file downloads.
 - **Search and paging.** The search box looks in name, model, label (`key=value`), owner, id and group name. The list has 50 rows per page. The server keeps the list items in memory keyed by file name + mtime + size, so the 10 s refresh does not re-read all run files. A running run is read from memory.
 - **Custom report.** Select 1-8 runs in the history and press "Özel rapor…": set a title, a label per run and the metrics from the catalog (no metric = the default report). The report opens in a new tab. It uses the same validation as `ibench report -f report.json`.
-- **Run import.** "Run içe aktar" (import run) uploads a run JSON written by the CLI or a Job (at most 50 MB). The file is decoded through the typed `Run`: it needs `config` and `stages`, no text in a numeric field, and `status` one of `done`/`failed`/`stopped`/`running`/`queued`. It gets a new id, the uploader becomes the owner, `api_key` and header values are removed, the group link is dropped. A `running`/`queued` file is stored as `stopped` (with a warning).
+- **Run import.** "Run içe aktar" (import run) uploads a run JSON written by the CLI or a Job (at most 20 MB). The file is decoded through the typed `Run`: it needs `config` and `stages`, no text in a numeric field, and `status` one of `done`/`failed`/`stopped`/`running`/`queued`. It gets a new id, the uploader becomes the owner, `api_key` and header values are removed, the group link is dropped. A `running`/`queued` file is stored as `stopped` (with a warning).
 
 New API routes (all behind `IBENCH_TOKEN` and the same-site guard):
 
@@ -430,7 +430,9 @@ RAG also serves embedding and reranker models with vLLM. Set `"api": "embeddings
 **Client side (per level)**
 
 - TTFT, TTFO (first non-reasoning token, for reasoning models), TPOT, ITL (pooled per-chunk gaps), E2E: mean / p50 / p90 / p95 / p99.
-- Output, input and total tok/s; steady-state output tok/s (the window from the first streamed token to the send of the last measured request, excluding ramp-up and tail); requests/s. Tokens of warmup requests that overlap the window count for throughput.
+- Output, input and total tok/s; steady-state output tok/s (the window from the first streamed token to the send of the last measured request, excluding ramp-up and tail); requests/s. Warmup requests that overlap the window count in req/s, input tok/s and output tok/s with the part that is inside the window (the server works on them too). So in one row req/s × mean tokens = tok/s, and at a steady load concurrency / E2E ≈ req/s. Items/s (embeddings/rerank) follows the same rule.
+- The throughput in the report, the CLI table, the CSV, `summary.json` and the capacity plan is always the stage average (`out_tok_per_s`). The value of the steady part (`steady_out_tok_per_s`) is a separate line in the chart and a separate column in the level table.
+- Versions before 0.4.1 did not count warmup requests in req/s, input tok/s, goodput req/s and items/s; at high concurrency these values are up to 20% too low. Do not compare those runs with new ones on these metrics. TTFT and output tok/s are not affected; TPOT and E2E are slightly too low only with `ignore_eos` off (more for short answers).
 - Goodput: the percentage of requests that meet both the TTFT and the TPOT SLO.
 - Client-side queue time in rate mode (`client_queue`, the wait for a `max_concurrency` slot). To avoid coordinated omission, TTFT, TTFO and E2E in rate mode count from the scheduled arrival time, so they include this wait. SLO, goodput and the recommendation use what a user sees.
 - A stream that closes without `[DONE]` or a `finish_reason` is an error ("akış yarıda kesildi"). With `ignore_eos` on, a request whose `usage` reports fewer tokens than `max_tokens` is an error too ("ignore_eos uygulanmadı"). If the calibration request fails this way, `ignore_eos` is disabled with a warning.
@@ -466,8 +468,17 @@ When Prometheus/DCGM is not available (single machine, docker/podman, WSL, lapto
 
 - Monotonic clock.
 - TTFT = request sent (in rate mode: the scheduled arrival time) → first non-empty content/reasoning chunk. Role-only and usage chunks are ignored.
-- E2E ends at the last content chunk.
+- E2E ends at the last content chunk, or at the `finish_reason` chunk when the model ended the answer itself. The token that ends an answer has no text but `usage` counts it; without its time TPOT is too low.
 - Token counts come from the server's `usage` field.
+
+**Measurement quality warnings**
+
+When the numbers are right but the conditions would mislead the reader, a warning goes into the run file and the report:
+
+- **Prefix cache:** the prompts come from the vLLM prefix cache although no shared prefix was asked for. TTFT is then too low, because prefill is skipped. The usual cause is a second run with the same `seed`: remove `seed`, or restart vLLM.
+- **Short req/s stage:** requests were sent for less than 3 times the duration of one request. Even an overloaded server can look fine in that time: set `load.min_duration_s`.
+- **A level below the capacity is outside the SLO:** a level lower than the recommended one failed the SLO, so the measurement can be noisy.
+- **Failed warmup requests:** they are not in the error count, so they are reported separately.
 
 ## Report
 
@@ -488,6 +499,14 @@ A single HTML file; plotly is embedded, so it opens air-gapped. It has a light/d
 - The "what does it mean" section says which share of the TTFT is spent outside vLLM. The comparison table has a labels column.
 
 ## Config example
+
+**Reference measurement: `base.json`.** A ready config for a vLLM on the same machine (`http://localhost:8000`): synthetic, 512 input / 256 output tokens (no deviation), 1-64 concurrent requests, 100 requests per level, SLO 2000 ms TTFT / 100 ms TPOT. The model name is empty: the first model of `/v1/models` is measured.
+
+```bash
+./bin/ibench run -f base.json -o base-run.json -html base-report.html
+```
+
+Results are comparable only with the same token counts, levels and SLO, so do not change the values; copy the file for another scenario. For another port, change `endpoint.url` and `endpoint.metrics_url` together. There is no `seed` on purpose: a fixed seed serves the second run from the prefix cache.
 
 For `ibench run -f config.json`. Only the important fields are shown; the rest take defaults (synthetic 512/256 tokens, levels 1..64, 100 requests per level, SLO 2000 ms TTFT / 100 ms TPOT).
 
@@ -642,6 +661,8 @@ In the UI choose endpoint type `Service`, name `ibench-mock`, namespace `inferen
 - DCGM is scraped every 15-30 s. Make each level last at least 60 s, otherwise the GPU chart will be empty or noisy.
 - The app queries `thanos-querier.openshift-monitoring.svc:9091` with the ServiceAccount token; the `cluster-monitoring-view` binding is in `rbac.yaml`.
 - The ServiceAccount token is sent only to that built-in Thanos address. A custom `prometheus.url` gets no token; for `ibench run` set `IBENCH_PROM_TOKEN` (never written to the run file).
+- `endpoint.url`, `endpoint.metrics_url` and `prometheus.url` must not contain `user:password@` or `?token=`: addresses are written to the run file and the report.
+- `api_key` and `endpoint.headers` are sent to `metrics_url` only when it is the same server as the endpoint (scheme, host, port). A LiteLLM key does not go to the `/metrics` of the vLLM behind it.
 
 ### Access control
 
@@ -650,6 +671,7 @@ In the UI choose endpoint type `Service`, name `ibench-mock`, namespace `inferen
 | `IBENCH_BEHIND_PROXY=1` | Set in `deployment.yaml`. The run owner is taken from `X-Forwarded-User` (oauth-proxy `--pass-user-headers`) and shown in the history list. Only the owner, or a user in `IBENCH_ADMINS`, can stop or delete the run. A run without owner (local use) can be changed by anyone. Safe only because the Service and the NetworkPolicy expose the proxy port 8443 alone; do not expose 8080. |
 | `IBENCH_ADMINS=a,b` | Users who can stop/delete any run. |
 | `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoints only in these namespaces (UI and API). Empty = any namespace (old behaviour). A plain `url` is not limited. Also limits "Kümeden seç" (`/api/discover`). |
+| `IBENCH_HOSTS=name1,name2` | Only without `IBENCH_TOKEN` and `IBENCH_BEHIND_PROXY`: the domain names that `serve` may be opened by. IP addresses, `localhost` and names without a dot (`http://ibench:8080`) always work; any other name gets `403`. This stops DNS rebinding: a malicious web page cannot point its own domain at this machine and read or delete runs. |
 | `IBENCH_TOKEN=...` | Outside OpenShift: every `/api` request needs `Authorization: Bearer <token>`. In the browser, open `/?token=<token>` once (or enter it when the UI asks); it is kept in a cookie. |
 
 `serve` prints a warning when it listens on a non-loopback address with neither `IBENCH_TOKEN` nor `IBENCH_BEHIND_PROXY`. Requests to link-local addresses (cloud metadata `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`) are always refused, in `serve` and in `run`.
@@ -836,12 +858,14 @@ Three models measured with one config and compared with `comparisons` (see `comp
 - `gpu_local.go`: local `nvidia-smi` GPU telemetry
 - `nethealth.go`: network probe and client health (CPU, bytes, timer lag)
 - `provenance.go`: labels, client info, vLLM version and cache config
+- `quality.go`: measurement quality warnings
+- `urls.go`: rules for the addresses in a config (secrets, which server gets the key)
 - `.github/workflows/build.yml`: test + multi-platform binary build on every push
 - `web/`: `index.html`, `report.html`, `plotly.min.js`
 - `assets/sharegpt.jsonl`: embedded ShareGPT subset
 - `openshift/`: OpenShift manifests
 - `Dockerfile`: multi-stage image
 - `bin/`: prebuilt Linux binaries (amd64, arm64) and the `ibench` wrapper that picks the architecture
-- `AGENTS.md`: usage and development instructions for AI agents; `config.example.json`: the example config to copy; `report.example.json`: an example custom report file
+- `AGENTS.md`: usage and development instructions for AI agents; `config.example.json`: the example config to copy; `base.json`: the reference measurement config for a localhost vLLM; `report.example.json`: an example custom report file
 - `Makefile`: `make dist` rebuilds `bin/`
 - `tools/prepare_sharegpt.py`: helper script that prepares the ShareGPT subset

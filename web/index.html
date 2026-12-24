@@ -220,6 +220,7 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
   <form method="dialog" id="rrForm">
     <h2>Aynı ayarla tekrar çalıştır</h2>
     <div class="hint" id="rrInfo" style="margin-bottom:10px"></div>
+    <div class="msg warn" id="rrDest" style="margin-bottom:10px;white-space:pre-line"></div>
     <div class="row">
       <div class="f full"><label for="rr_key">API anahtarı / bearer token (opsiyonel; kaydedilmez)</label><input type="password" id="rr_key" autocomplete="new-password"></div>
       <div class="f full" id="rrHdrBox"><label for="rr_headers">Header değerleri (kaydedilmez; her satır <code>Ad: değer</code>, istemiyorsanız satırı silin)</label><textarea id="rr_headers" rows="3" spellcheck="false"></textarea></div>
@@ -461,8 +462,10 @@ function restoreForm(){
   let o = null; try { o = JSON.parse(store.get('llmbench-last')); } catch(e){}
   if (!o) return;
   fields().forEach(e => { if (e.id in o && e.id !== 'ds_custom') { if (e.type === 'checkbox' || e.type === 'radio') e.checked = !!o[e.id]; else e.value = o[e.id]; } });
-  savedCustom = o.ds_custom || '';
+  savedCustom = o.ds_custom || ''; openMetrics();
 }
+// a metrics address is in the closed "Gelişmiş" part of the form: open it when one is filled in by the page
+function openMetrics(){ if ($('ep_metrics').value) $('ep_metrics').closest('details').open = true; }
 function show(el, text, cls){ el.hidden = !text; el.textContent = text || ''; if (cls) el.className = 'msg ' + cls; }
 
 $('resolve').onclick = async () => {
@@ -506,6 +509,7 @@ $('discSel').onchange = e => {
   const ep = c.endpoint;
   $('ep_type').value = ep.type; $('ep_url').value = ep.url || ''; $('ep_name').value = ep.name || '';
   $('ep_ns').value = ep.namespace || ''; $('ep_port').value = ep.port || 8080; $('ep_scheme').value = ep.scheme || 'http';
+  $('ep_metrics').value = ''; // the address of the previous endpoint would show another server's metrics
   vis();
 };
 
@@ -707,7 +711,7 @@ function fillForm(c){
   tgtRows().forEach(r => r.remove()); syncTargets();
   set('name', c.name || ''); set('labels', Object.entries(c.labels || {}).map(([k, v]) => k + '=' + v).join('\n'));
   set('ep_type', e.type || 'url'); set('ep_url', e.url || ''); set('ep_name', e.name || ''); set('ep_ns', e.namespace || '');
-  set('ep_port', e.port || 8080); set('ep_scheme', e.scheme || 'http'); set('ep_key', ''); set('ep_metrics', e.metrics_url || '');
+  set('ep_port', e.port || 8080); set('ep_scheme', e.scheme || 'http'); set('ep_key', ''); set('ep_metrics', e.metrics_url || ''); openMetrics();
   $('ep_verify').checked = e.verify_tls !== false;
   set('ep_headers', Object.keys(e.headers || {}).map(k => k + ': ').join('\n')); // the stored values are masked
   set('model', c.model || ''); set('ep_tname', '');
@@ -736,9 +740,16 @@ async function copyToForm(id){
   } catch(err){ showHist(err.message, 'err'); }
 }
 let rrDone = null;
+// where the requests (and the key typed in the dialog) really go; the same choice as resolve() in engine.go:
+// service and route are found by name, so a url left in the config is not used
+function destination(ep){
+  const byName = ep.type === 'service' || ep.type === 'route' || (ep.type === 'pod' && !ep.url);
+  return byName ? `${ep.type} ${ep.namespace || '?'}/${ep.name || '?'}` : ep.url || '?';
+}
 function askRerun(r){
   const ep = r.config.endpoint || {}, hn = Object.keys(ep.headers || {});
-  $('rrInfo').textContent = `${r.name || r.id} · ${ep.url || [ep.name, ep.namespace].filter(Boolean).join('/')} · model: ${(r.resolved && r.resolved.model) || r.config.model || '(otomatik)'}. Ayarlar aynen gönderilir; API anahtarı ve header değerleri kaydedilmediği için gerekiyorsa yeniden girin.`;
+  $('rrDest').textContent = `Anahtar ve header'lar şu adrese gider: ${destination(ep)}` + (ep.metrics_url ? `\nMetrikler şuradan okunur: ${ep.metrics_url}` : '');
+  $('rrInfo').textContent = `${r.name || r.id} · model: ${(r.resolved && r.resolved.model) || r.config.model || '(otomatik)'}. Ayarlar aynen gönderilir; API anahtarı ve header değerleri kaydedilmediği için gerekiyorsa yeniden girin.`;
   $('rr_key').value = ''; $('rr_headers').value = hn.map(k => k + ': ').join('\n'); $('rrHdrBox').hidden = !hn.length; show($('rrMsg'), '');
   return new Promise(res => { rrDone = res; $('rr').showModal(); });
 }

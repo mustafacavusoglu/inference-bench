@@ -62,7 +62,7 @@ const usage = `ibench — Inference Bench
   ibench report -f report.json > report.html              custom report: chosen run files and metrics
   ibench report [-o report.html] ...                      write to a file instead of stdout
   ibench report -csv run.json [run2.json ...] [-o x.csv]  one CSV row per run x level (with -f: the metrics of report.json too)
-  ibench compare base.json new.json [-max-drop 10]        regression gate: exit 3 if SLO capacity or tok/s at SLO fell > N %
+  ibench compare old-run.json new-run.json [-max-drop 10] regression gate: exit 3 if SLO capacity or tok/s at SLO fell > N %
   ibench report -metrics                                  list the metric names for report.json
   ibench mock   [-addr :8000] [-model mock-model] [-speed 1] [-lora a,b]   fake vLLM server for demos/tests
   ibench version                                          (also -v, --version)
@@ -70,7 +70,8 @@ const usage = `ibench — Inference Bench
 
 API key for "run": "endpoint.api_key" in the config or IBENCH_API_KEY env.
 Bearer token for a custom "prometheus.url" in "run": IBENCH_PROM_TOKEN env.
-"serve" env: IBENCH_TOKEN (API needs this bearer token), IBENCH_NAMESPACES, IBENCH_BEHIND_PROXY, IBENCH_ADMINS.
+"serve" env: IBENCH_TOKEN (API needs this bearer token), IBENCH_HOSTS (names it may be opened by without a token),
+             IBENCH_NAMESPACES, IBENCH_BEHIND_PROXY, IBENCH_ADMINS.
 "serve" also exposes GET /metrics (Prometheus) and GET /api/discover?namespace=X (in-cluster model list).
 "{id}" in the -o file name of "run" becomes a new run id: -o /data/runs/nightly-{id}.json.
 Extra headers for "run": "endpoint.headers": {"X-Name": "value"}; ${VAR} in a value is read from the env.
