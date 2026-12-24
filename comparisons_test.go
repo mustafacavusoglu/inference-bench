@@ -97,6 +97,17 @@ func TestComparisonFiles(t *testing.T) {
 			t.Errorf("%s: %v", f, err)
 		}
 	}
+	// items/s of a version before 0.4.1 is too low: such a baseline would hide a drop of a new embeddings target
+	mc.Comparisons[0].Files, mc.Comparisons[0].Baseline = []string{"emb.json"}, "emb.json"
+	for v, ok := range map[string]bool{"0.4.0": false, "0.4.1": true} {
+		cfg := mc.Targets[0]
+		cfg.API = "embeddings"
+		r := &Run{Name: "x", Status: "done", Config: cfg, Resolved: &Resolved{IbenchVersion: v}, Stages: []Stage{}}
+		os.WriteFile(filepath.Join(dir, "emb.json"), r.JSON(), 0o644)
+		if err := loadComparisonFiles(mc.Comparisons, dir, []Config{cfg}); (err == nil) != ok {
+			t.Errorf("baseline of %s: %v", v, err)
+		}
+	}
 	// a baseline in rate mode cannot gate a concurrency target
 	mc.Targets[0].Load.Mode = "rate"
 	mc.Comparisons[0].Files, mc.Comparisons[0].Baseline = []string{"old/run.json"}, "old/run.json"

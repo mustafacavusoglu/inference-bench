@@ -43,15 +43,25 @@ func (s *server) datasetsDir() string { return filepath.Join(s.dir, "datasets") 
 
 func saveRun(path string) func(*Run) { return saveRunTo(path, nil) }
 
-// saveRunTo writes the run atomically. A failure is logged and shown as a run warning;
+// notRegular: path exists and is not a plain file (a device, a pipe, a directory).
+func notRegular(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.Mode().IsRegular()
+}
+
+// saveRunTo writes the run atomically (a device or a pipe is written directly). A failure is logged and shown as a run warning;
 // last (optional) holds the result of the latest save.
 func saveRunTo(path string, last *error) func(*Run) {
 	return func(r *Run) {
-		tmp := path + ".tmp"
-		err := os.WriteFile(tmp, r.JSON(), 0o644)
-		if err == nil {
-			if err = os.Rename(tmp, path); err != nil {
-				os.Remove(tmp)
+		var err error
+		if notRegular(path) { // -o /dev/null as root: a rename would replace the device with a file
+			err = os.WriteFile(path, r.JSON(), 0o644)
+		} else {
+			tmp := path + ".tmp"
+			if err = os.WriteFile(tmp, r.JSON(), 0o644); err == nil {
+				if err = os.Rename(tmp, path); err != nil {
+					os.Remove(tmp)
+				}
 			}
 		}
 		if last != nil {
@@ -234,20 +244,27 @@ func knownHost(next http.Handler) http.Handler {
 		return next
 	}
 	allowed := envList("IBENCH_HOSTS")
+	for i, a := range allowed {
+		allowed[i] = hostName(a)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+		host := hostName(r.Host)
 		known := !strings.Contains(host, ".") || strings.HasSuffix(host, ".localhost") || net.ParseIP(host) != nil ||
-			slices.ContainsFunc(allowed, func(a string) bool { return strings.EqualFold(a, host) })
+			slices.Contains(allowed, host)
 		if !known && r.URL.Path != "/healthz" {
 			fail(w, 403, fmt.Sprintf("%q adıyla erişim kapalı: bu adı IBENCH_HOSTS ortam değişkenine ekleyin ya da IBENCH_TOKEN ayarlayın", host))
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// hostName is a Host header or an IBENCH_HOSTS entry without port, brackets and final dot, in lower case.
+func hostName(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
 }
 
 // sameOrigin refuses state-changing browser requests from another origin. SameSite cookies do not stop

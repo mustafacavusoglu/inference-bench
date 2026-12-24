@@ -182,3 +182,30 @@ func TestBaseConfig(t *testing.T) {
 		t.Error("a fixed seed repeats the prompts: the second run would hit the prefix cache and show a TTFT that is too low")
 	}
 }
+
+func TestOldRates(t *testing.T) {
+	run := func(v, api string) *Run {
+		r := synthRun("r", "concurrency", [3]float64{1, 20, 50})
+		r.Config.API, r.Config.SLO.E2Ems = api, 1000
+		r.Stages[0].ItemsPerS, r.Stages[0].E2E = pf(10), &Dist{P95: 5}
+		r.Resolved = &Resolved{IbenchVersion: v}
+		return r
+	}
+	for v, want := range map[string]bool{"0.3.2": true, "0.4.0": true, "v0.4.0": true, "": true, "0.4.1": false, "0.4.2": false, "0.4.10": false, "0.10.0": false, "1.0.0": false, "dev": false} {
+		if oldRates(run(v, "chat")) != want {
+			t.Errorf("version %q: want %v", v, want)
+		}
+	}
+	if oldRates(&Run{}) {
+		t.Error("a run that never reached the server has no version to judge")
+	}
+	for _, c := range []struct {
+		a, b, api string
+		code      int
+	}{{"0.4.0", "0.4.2", "embeddings", 2}, {"0.4.2", "0.4.0", "rerank", 2}, {"0.4.0", "0.4.0", "embeddings", 0}, {"0.4.1", "0.4.2", "embeddings", 0},
+		{"0.4.0", "0.4.2", "chat", 0}} { // chat is gated by tok/s, which was right before
+		if got := compareCLIErr(t, run(c.a, c.api), run(c.b, c.api)); got != c.code {
+			t.Errorf("%s %s → %s: exit %d, want %d", c.api, c.a, c.b, got, c.code)
+		}
+	}
+}

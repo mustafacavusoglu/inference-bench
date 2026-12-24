@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,5 +63,34 @@ func TestReportOutputFile(t *testing.T) {
 	}
 	if c := reportCLI("", false, filepath.Join(dir, "yok", "r.html"), []string{filepath.Join(dir, "a.json")}); c != 1 {
 		t.Fatalf("çıkış %d, 1 bekleniyordu", c)
+	}
+}
+
+// -o /dev/null as root: the rename of the atomic save must not replace the device with a file.
+func TestSaveRunToPipe(t *testing.T) {
+	pipe, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipe.Close()
+	defer w.Close()
+	path := fmt.Sprintf("/proc/self/fd/%d", w.Fd())
+	if _, err := os.Stat(path); err != nil {
+		t.Skip("no /proc")
+	}
+	if err := checkWritable(path); err != nil {
+		t.Fatal(err)
+	}
+	var saveErr error
+	saveRunTo(path, &saveErr)(&Run{ID: "x"})
+	if saveErr != nil {
+		t.Fatal(saveErr) // before the read: an empty pipe would block
+	}
+	b := make([]byte, 1)
+	if n, _ := pipe.Read(b); n != 1 || b[0] != '{' {
+		t.Fatal("the run must go into the pipe:", string(b))
+	}
+	if checkWritable(t.TempDir()) == nil {
+		t.Error("a directory is not an output file")
 	}
 }

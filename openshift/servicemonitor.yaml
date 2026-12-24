@@ -15,7 +15,8 @@
 # namespace (the check above) and nothing else.
 #
 # Outside OpenShift (no oauth-proxy, IBENCH_TOKEN set): scrape port 8080 with a Bearer credential that holds
-# IBENCH_TOKEN. With neither IBENCH_TOKEN nor oauth-proxy, /metrics needs no token.
+# IBENCH_TOKEN. With neither IBENCH_TOKEN nor oauth-proxy, /metrics needs no token, but a target with a
+# domain name must be in IBENCH_HOSTS (an IP address, as Prometheus uses for pods, always works).
 #
 #   oc apply -n inference-bench -f openshift/servicemonitor.yaml
 apiVersion: v1

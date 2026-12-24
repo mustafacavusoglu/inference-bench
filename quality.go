@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"time"
 )
 
@@ -66,4 +67,17 @@ func capacityGapWarning(r *Run) string {
 		}
 	}
 	return ""
+}
+
+// Versions before 0.4.1 left warmup requests out of req/s, input tok/s and items/s, so these are up to 20% too
+// low there. Items/s is the gate of embeddings and rerank: against such a run a real drop would pass.
+// web/report.html has the same rule (oldRates); keep them in step.
+var oldRatesVersion = regexp.MustCompile(`^v?0\.([0-3](\.\d+)?|4(\.0)?)$`)
+
+const oldRatesReason = "run'lardan yalnız biri 0.4.1 öncesi sürümle ölçülmüş; o sürümlerde öğe/s %20'ye kadar düşüktür. Eski run'ı bu sürümle yeniden ölçün"
+
+// oldRates: r was measured by such a version. A run file without a version is older still; a build without a
+// version ("dev") is not judged.
+func oldRates(r *Run) bool {
+	return r.Resolved != nil && (r.Resolved.IbenchVersion == "" || oldRatesVersion.MatchString(r.Resolved.IbenchVersion))
 }

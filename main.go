@@ -245,6 +245,13 @@ func reportCLI(spec string, list bool, out string, files []string) int {
 
 // checkWritable fails early when path cannot be created, so a long run does not end in a lost result.
 func checkWritable(path string) error {
+	if notRegular(path) { // /dev/null, a pipe: opened as they are; a directory fails here
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".ibench-yazma-denemesi-*")
 	if err != nil {
 		return err

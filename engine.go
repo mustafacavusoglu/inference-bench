@@ -988,7 +988,8 @@ func summarize(level float64, res []Result, slo SLO) Stage {
 	dur := t1.Sub(t0).Seconds()
 	// Rates (req/s, input and output tok/s) count all work inside the window, also from warmup requests that
 	// overlap it (they keep the server busy while the measured ones run), so in one table row
-	// req/s × mean tokens = tok/s. The steady window [first token, last measured start] leaves out the
+	// req/s × mean tokens ≈ tok/s (not equal: a request counts evenly over its duration, but its output tokens
+	// only from the first one on, thus a long TTFT moves them apart). The steady window [first token, last measured start] leaves out the
 	// start-up before any token arrives and the tail after the last send.
 	steadyLo := maxT(t0, firstTok)
 	var winReq, winOut, winIn, steadyTok float64
@@ -1936,7 +1937,11 @@ func (rn *Runner) execute(ctx context.Context) error {
 		if _, ok := rn.scrapeNow(ctx)["vllm:num_requests_running"]; ok {
 			res.MetricsURL = ptr(rn.metricsURL)
 		} else {
-			rn.warn(fmt.Sprintf("vLLM /metrics okunamadı (%s); sunucu tarafı prefill/decode/KV cache verisi olmayacak", rn.metricsURL))
+			w := fmt.Sprintf("vLLM /metrics okunamadı (%s); sunucu tarafı prefill/decode/KV cache verisi olmayacak", rn.metricsURL)
+			if origin(rn.root) != origin(rn.metricsURL) && (rn.auth.key != "" || len(rn.auth.headers) > 0) {
+				w += ". metrics_url endpoint'ten farklı bir sunucu olduğu için api_key ve headers oraya gönderilmedi; bu adres kimlik istiyorsa kimliksiz okunabilen bir metrics_url verin"
+			}
+			rn.warn(w)
 			rn.metricsURL = ""
 		}
 	}

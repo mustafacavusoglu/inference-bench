@@ -48,7 +48,7 @@ Only one benchmark runs at a time. Parallel runs would distort each other's meas
 ## Quick start (local)
 
 ```bash
-go build -o ibench .
+make ibench            # without make: go build -o ibench .  (the version shows as "dev")
 ./ibench mock -addr :8001 &
 ./ibench serve         # http://localhost:8080 → URL: http://localhost:8001
 go test ./...          # end-to-end check against the built-in mock
@@ -421,7 +421,7 @@ RAG also serves embedding and reranker models with vLLM. Set `"api": "embeddings
 - Every text/document starts with random words (a nonce), so the prefix cache cannot skip the work. `dataset.type` must be `synthetic`. `ignore_eos`, `output_tokens` and `shared_prefix_tokens` have no effect for these kinds.
 - Calibration: the chat calibration (`max_tokens`, `ignore_eos`) is skipped. Tokens per word come from the `usage` of two small embedding/rerank requests; without usage it assumes 1.3 and warns.
 - Report: KPIs (SLO capacity, items/s at the SLO, peak items/s, single-user E2E p50); charts for items/s, E2E p50/p95/p99 (with the SLO line), goodput and the E2E distribution; the stage table. No TTFT/TPOT/ITL charts. The CLI table has `öğe/s` (items/s) and `E2E` columns.
-- `ibench compare` refuses two runs with different `api` kinds (exit code 2). A custom report can use the `items_per_s` metric.
+- `ibench compare` refuses two runs with different `api` kinds, or when only one of them was measured by a version before 0.4.1 (its items/s is too low) (exit code 2). A `baseline` follows the same rule. A custom report can use the `items_per_s` metric.
 - The web UI has an "API türü" select (Sohbet / Embedding / Rerank) that shows the batch/documents field and the E2E SLO field.
 - `ibench mock` serves these endpoints too: latency grows with batch size and load.
 
@@ -430,9 +430,9 @@ RAG also serves embedding and reranker models with vLLM. Set `"api": "embeddings
 **Client side (per level)**
 
 - TTFT, TTFO (first non-reasoning token, for reasoning models), TPOT, ITL (pooled per-chunk gaps), E2E: mean / p50 / p90 / p95 / p99.
-- Output, input and total tok/s; steady-state output tok/s (the window from the first streamed token to the send of the last measured request, excluding ramp-up and tail); requests/s. Warmup requests that overlap the window count in req/s, input tok/s and output tok/s with the part that is inside the window (the server works on them too). So in one row req/s × mean tokens = tok/s, and at a steady load concurrency / E2E ≈ req/s. Items/s (embeddings/rerank) follows the same rule.
+- Output, input and total tok/s; steady-state output tok/s (the window from the first streamed token to the send of the last measured request, excluding ramp-up and tail); requests/s. Warmup requests that overlap the window count in req/s, input tok/s and output tok/s with the part that is inside the window (the server works on them too). So in one row req/s × mean tokens ≈ tok/s (normally ~1% apart; when TTFT is most of the answer time tok/s is up to about 10% higher, because a request counts evenly over its duration but its tokens only from the first one on), and at a steady load concurrency / E2E ≈ req/s. Items/s (embeddings/rerank) follows the same rule.
 - The throughput in the report, the CLI table, the CSV, `summary.json` and the capacity plan is always the stage average (`out_tok_per_s`). The value of the steady part (`steady_out_tok_per_s`) is a separate line in the chart and a separate column in the level table.
-- Versions before 0.4.1 did not count warmup requests in req/s, input tok/s, goodput req/s and items/s; at high concurrency these values are up to 20% too low. Do not compare those runs with new ones on these metrics. TTFT and output tok/s are not affected; TPOT and E2E are slightly too low only with `ignore_eos` off (more for short answers).
+- Versions before 0.4.1 did not count warmup requests in req/s, input tok/s, goodput req/s and items/s; at high concurrency these values are up to 20% too low. Do not compare those runs with new ones on these metrics. TTFT and output tok/s are not affected; TPOT and E2E are slightly too low only with `ignore_eos` off (more for short answers). The report shows a warning for such a run.
 - Goodput: the percentage of requests that meet both the TTFT and the TPOT SLO.
 - Client-side queue time in rate mode (`client_queue`, the wait for a `max_concurrency` slot). To avoid coordinated omission, TTFT, TTFO and E2E in rate mode count from the scheduled arrival time, so they include this wait. SLO, goodput and the recommendation use what a user sees.
 - A stream that closes without `[DONE]` or a `finish_reason` is an error ("akış yarıda kesildi"). With `ignore_eos` on, a request whose `usage` reports fewer tokens than `max_tokens` is an error too ("ignore_eos uygulanmadı"). If the calibration request fails this way, `ignore_eos` is disabled with a warning.
@@ -487,7 +487,7 @@ A single HTML file; plotly is embedded, so it opens air-gapped. It has a light/d
 - KPI tiles: highest load level within SLO (recommended capacity), throughput at that point, peak throughput, single-user TTFT, per-user tok/s, error rate, GPU.
 - A plain-language "what does it mean" section: the breaking point and its cause (KV cache full, server queue, decode slowdown, preemptions).
 - Charts:
-  - Lines over load: throughput, TTFT, TPOT/ITL, E2E. Load levels beyond the SLO capacity get a light red band ("SLO dışı").
+  - Lines over load: throughput, TTFT, TPOT/ITL, E2E. Load levels that miss the SLO get a light red band ("SLO dışı"). The measure is p95: when only p99 crosses the SLO line there is no band.
   - SLO map: for every percentile (p50/p90/p95/p99) at every load level, the value as a multiple of its SLO. Blue is below the target, gray at the limit, red above.
   - Cumulative TTFT and TPOT distributions: read directly what share of requests meets the SLO at each load level.
   - Input length vs TTFT: one dot per request; the slope is prefill cost, the vertical spread is queueing.
@@ -671,7 +671,7 @@ In the UI choose endpoint type `Service`, name `ibench-mock`, namespace `inferen
 | `IBENCH_BEHIND_PROXY=1` | Set in `deployment.yaml`. The run owner is taken from `X-Forwarded-User` (oauth-proxy `--pass-user-headers`) and shown in the history list. Only the owner, or a user in `IBENCH_ADMINS`, can stop or delete the run. A run without owner (local use) can be changed by anyone. Safe only because the Service and the NetworkPolicy expose the proxy port 8443 alone; do not expose 8080. |
 | `IBENCH_ADMINS=a,b` | Users who can stop/delete any run. |
 | `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoints only in these namespaces (UI and API). Empty = any namespace (old behaviour). A plain `url` is not limited. Also limits "Kümeden seç" (`/api/discover`). |
-| `IBENCH_HOSTS=name1,name2` | Only without `IBENCH_TOKEN` and `IBENCH_BEHIND_PROXY`: the domain names that `serve` may be opened by. IP addresses, `localhost` and names without a dot (`http://ibench:8080`) always work; any other name gets `403`. This stops DNS rebinding: a malicious web page cannot point its own domain at this machine and read or delete runs. |
+| `IBENCH_HOSTS=name1,name2` | Only without `IBENCH_TOKEN` and `IBENCH_BEHIND_PROXY`: the domain names that `serve` may be opened by (a port is not needed and is ignored). IP addresses, `localhost` and names without a dot (`http://ibench:8080`) always work; any other name gets `403`. This stops DNS rebinding: a malicious web page cannot point its own domain at this machine and read or delete runs. |
 | `IBENCH_TOKEN=...` | Outside OpenShift: every `/api` request needs `Authorization: Bearer <token>`. In the browser, open `/?token=<token>` once (or enter it when the UI asks); it is kept in a cookie. |
 
 `serve` prints a warning when it listens on a non-loopback address with neither `IBENCH_TOKEN` nor `IBENCH_BEHIND_PROXY`. Requests to link-local addresses (cloud metadata `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`) are always refused, in `serve` and in `run`.

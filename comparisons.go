@@ -143,7 +143,7 @@ func loadComparisonFiles(cs []Comparison, dir string, targets []Config) error {
 	for i := range cs {
 		c := &cs[i]
 		label := fmt.Sprintf("comparisons[%d] (%q)", i, c.Name)
-		cfgs := map[string]Config{}
+		cfgs, old := map[string]Config{}, map[string]bool{}
 		for _, t := range targets {
 			if slices.Contains(c.Targets, t.Name) {
 				cfgs[t.Name] = t
@@ -161,7 +161,7 @@ func loadComparisonFiles(cs []Comparison, dir string, targets []Config) error {
 			}
 			var r Run
 			json.Unmarshal(b, &r)
-			cfgs[f] = r.Config
+			cfgs[f], old[f] = r.Config, oldRates(&r)
 			c.fileRuns = append(c.fileRuns, b)
 		}
 		if c.Baseline == "" {
@@ -172,6 +172,9 @@ func loadComparisonFiles(cs []Comparison, dir string, targets []Config) error {
 			if cfg.apiKind() != base.apiKind() || cfg.Load.Mode != base.Load.Mode {
 				return fmt.Errorf("%s: %q ile baseline %q karşılaştırılamaz: API türü veya yük modu farklı (%s/%s, %s/%s)",
 					label, m, c.Baseline, cfg.apiKind(), cfg.Load.Mode, base.apiKind(), base.Load.Mode)
+			}
+			if base.itemsAPI() && old[m] != old[c.Baseline] {
+				return fmt.Errorf("%s: %q ile baseline %q karşılaştırılamaz: %s", label, m, c.Baseline, oldRatesReason)
 			}
 		}
 	}

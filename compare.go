@@ -89,6 +89,10 @@ func compareCLI(args []string) int {
 		log.Printf("yük modları farklı (%s / %s): karşılaştırılamaz", rs[0].Config.Load.Mode, rs[1].Config.Load.Mode)
 		return 2
 	}
+	if rs[0].Config.itemsAPI() && oldRates(rs[0]) != oldRates(rs[1]) {
+		log.Print("karşılaştırılamaz: " + oldRatesReason)
+		return 2
+	}
 	if compareRuns(os.Stdout, rs[0], rs[1], *maxDrop) {
 		return exitGate
 	}

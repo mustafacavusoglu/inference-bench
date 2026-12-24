@@ -1,8 +1,8 @@
-VERSION ?= 0.4.1
+VERSION ?= 0.4.2
 LDFLAGS  = -s -w -X main.version=$(VERSION)
 
 ibench: *.go web/* assets/*
-	go build -o ibench .
+	go build -ldflags "$(LDFLAGS)" -o ibench .
 
 test:
 	go test ./...

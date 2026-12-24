@@ -114,6 +114,15 @@ func TestMetricsURLGetsNoForeignKey(t *testing.T) {
 	if r.Resolved.MetricsURL == nil || r.Stages[0].Server == nil {
 		t.Error("the metrics are still read, without the key:", r.Warnings)
 	}
+	// a metrics_url on another server that wants the key: the warning must say why it was not sent
+	strict := httptest.NewServer(http.NotFoundHandler())
+	defer strict.Close()
+	for cfg, want := range map[string]bool{ep + `,"metrics_url":"` + strict.URL + `/metrics"}`: true, ep + `,"metrics_url":"` + srv.URL + `/yok"}`: false} {
+		w := strings.Join(runAgainstWith(t, srv.URL, `{"endpoint":`+strings.ReplaceAll(cfg, "%s", srv.URL)+rest).Warnings, "\n")
+		if !strings.Contains(w, "/metrics okunamadı") || strings.Contains(w, "oraya gönderilmedi") != want {
+			t.Errorf("warning (key withheld: %v): %s", want, w)
+		}
+	}
 	s, _ := newServer(t.TempDir())
 	w := do(s, "POST", "/api/resolve", `{"endpoint":`+strings.Replace(ep, "%s", srv.URL, 1)+`,"metrics_url":"`+other.URL+`/metrics"}}`, nil)
 	if !strings.Contains(w.Body.String(), `"metrics_ok":true`) {
@@ -151,7 +160,7 @@ func TestKnownHost(t *testing.T) {
 			t.Errorf("%s: %d", h, c)
 		}
 	}
-	for _, env := range [][2]string{{"IBENCH_HOSTS", "a.example, Evil.example"}, {"IBENCH_BEHIND_PROXY", "1"}} {
+	for _, env := range [][2]string{{"IBENCH_HOSTS", "a.example, Evil.example"}, {"IBENCH_HOSTS", "evil.example:8080"}, {"IBENCH_BEHIND_PROXY", "1"}} {
 		t.Setenv(env[0], env[1])
 		if c := code("GET", "evil.example:8080", "/api/runs"); c != 200 {
 			t.Errorf("%s=%s: %d", env[0], env[1], c)

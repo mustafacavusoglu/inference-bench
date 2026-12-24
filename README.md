@@ -48,7 +48,7 @@ Aynı anda tek benchmark çalışır. Paralel çalıştırmalar birbirinin ölç
 ## Hızlı başlangıç (lokal)
 
 ```bash
-go build -o ibench .
+make ibench            # make yoksa: go build -o ibench .  (sürüm "dev" görünür)
 ./ibench mock -addr :8001 &
 ./ibench serve         # http://localhost:8080 → URL: http://localhost:8001
 go test ./...          # yerleşik mock'a karşı uçtan uca test
@@ -404,7 +404,7 @@ RAG için embedding ve reranker modelleri de vLLM'de sunulur. `"api": "embedding
 - Her metin/doküman rastgele kelimelerle başlar (nonce), böylece prefix cache işi atlayamaz. `dataset.type` yalnızca `synthetic` olabilir. `ignore_eos`, `output_tokens` ve `shared_prefix_tokens` bu türlerde etkisizdir.
 - Kalibrasyon: sohbet kalibrasyonu (`max_tokens`, `ignore_eos`) atlanır. İki küçük embedding/rerank isteğinin `usage` değerinden token/kelime oranı bulunur; usage yoksa 1.3 varsayılır ve uyarı verilir.
 - Rapor: KPI'lar (SLO içi kapasite, SLO'da öğe/s, tepe öğe/s, tek kullanıcı E2E p50), öğe/s, E2E p50/p95/p99 (SLO çizgisiyle), goodput ve E2E dağılımı grafikleri, seviye tablosu. TTFT/TPOT/ITL grafikleri yoktur. CLI tablosunda `öğe/s` ve `E2E` sütunları vardır.
-- `ibench compare` iki run'ın `api` türü farklıysa karşılaştırmaz (çıkış kodu 2). Özel raporda `items_per_s` metriği kullanılabilir.
+- `ibench compare` iki run'ın `api` türü farklıysa ya da run'lardan yalnız biri 0.4.1 öncesi sürümle ölçüldüyse (öğe/s eskisinde düşük) karşılaştırmaz (çıkış kodu 2); `baseline` için de aynısı geçerlidir. Özel raporda `items_per_s` metriği kullanılabilir.
 - Web arayüzünde "API türü" seçimi (Sohbet / Embedding / Rerank) batch/doküman sayısını ve E2E SLO alanını açar.
 - `ibench mock` bu uçları da sunar: gecikme batch boyutu ve yükle artar.
 
@@ -413,9 +413,9 @@ RAG için embedding ve reranker modelleri de vLLM'de sunulur. `"api": "embedding
 **İstemci tarafı (seviye başına)**
 
 - TTFT, TTFO (reasoning modellerde ilk reasoning-dışı token), TPOT, ITL (chunk aralıklarının birleşik dağılımı), E2E: ortalama / p50 / p90 / p95 / p99.
-- Output, input ve toplam tok/s; steady-state output tok/s (ilk token akmaya başladıktan son ölçülen isteğin gönderilmesine kadar olan pencere; ramp-up ve kuyruk hariç); requests/s. Pencereye taşan ısınma istekleri istek/s'ye, giriş ve çıkış tok/s'ye pencerenin içinde kalan paylarıyla sayılır (sunucu o sırada onlarla da uğraşır). Bu yüzden bir satırda istek/s × ortalama token = tok/s ve kararlı yükte eşzamanlılık / E2E ≈ istek/s olur. Embedding/rerank'te öğe/s de aynı kuralla hesaplanır.
+- Output, input ve toplam tok/s; steady-state output tok/s (ilk token akmaya başladıktan son ölçülen isteğin gönderilmesine kadar olan pencere; ramp-up ve kuyruk hariç); requests/s. Pencereye taşan ısınma istekleri istek/s'ye, giriş ve çıkış tok/s'ye pencerenin içinde kalan paylarıyla sayılır (sunucu o sırada onlarla da uğraşır). Bu yüzden bir satırda istek/s × ortalama token ≈ tok/s (normalde ~%1 fark; TTFT yanıt süresinin büyük kısmını kaplıyorsa tok/s %10 kadar yüksek çıkar, çünkü istek süresine eşit yayılır, token'ları ise ilk token'dan sonra sayılır) ve kararlı yükte eşzamanlılık / E2E ≈ istek/s olur. Embedding/rerank'te öğe/s de aynı kuralla hesaplanır.
 - Rapor, CLI tablosu, CSV, `summary.json` ve kapasite planındaki throughput hep aşama ortalamasıdır (`out_tok_per_s`). Kararlı bölümün değeri (`steady_out_tok_per_s`) grafikte ayrı bir çizgi, seviye tablosunda ayrı bir sütundur.
-- 0.4.1 öncesi sürümler ısınma isteklerini istek/s, giriş tok/s, goodput istek/s ve öğe/s'ye saymıyordu; yüksek eşzamanlılıkta bu değerler %20'ye kadar düşüktür. O run'ları yeni run'larla bu metriklerde karşılaştırma. TTFT ve çıkış tok/s etkilenmez; TPOT ve E2E yalnız `ignore_eos` kapalıyken biraz düşüktür (kısa yanıtlarda daha çok).
+- 0.4.1 öncesi sürümler ısınma isteklerini istek/s, giriş tok/s, goodput istek/s ve öğe/s'ye saymıyordu; yüksek eşzamanlılıkta bu değerler %20'ye kadar düşüktür. O run'ları yeni run'larla bu metriklerde karşılaştırma. TTFT ve çıkış tok/s etkilenmez; TPOT ve E2E yalnız `ignore_eos` kapalıyken biraz düşüktür (kısa yanıtlarda daha çok). Rapor böyle bir run'ı uyarıyla gösterir.
 - Goodput: hem TTFT hem TPOT SLO'sunu karşılayan isteklerin yüzdesi.
 - İstek hızı modunda istemci tarafı kuyruk süresi (`client_queue`, max_concurrency yuvası beklenirken geçen süre). Coordinated omission olmasın diye TTFT, TTFO ve E2E bu modda planlanan varış anından sayılır; bu bekleme onlara dahildir. SLO, goodput ve öneri kullanıcının gördüğünü kullanır.
 - Akış `[DONE]` ya da bir `finish_reason` gelmeden kapanırsa istek hatadır ("akış yarıda kesildi"). `ignore_eos` açıkken sunucu `usage`'da `max_tokens`'tan az token bildirirse istek de hatadır ("ignore_eos uygulanmadı"). Kalibrasyon isteği bu yüzden başarısız olursa `ignore_eos` kapatılır ve uyarı verilir.
@@ -470,7 +470,7 @@ Tek HTML dosyası; plotly gömülü olduğu için air-gapped ortamda da açılı
 - KPI kutuları: SLO içindeki en yüksek yük seviyesi (önerilen kapasite), o noktadaki throughput, tepe throughput, tek kullanıcı TTFT'si, kullanıcı başına tok/s, hata oranı, GPU.
 - "Ne anlama geliyor" bölümü: kopma noktası ve nedeni (KV cache doldu, sunucu kuyruğu, decode yavaşlaması, preemption) düz dille.
 - Grafikler:
-  - Yük eksenli çizgiler: throughput, TTFT, TPOT/ITL, E2E. SLO kapasitesinin ötesindeki yük seviyeleri hafif kırmızı bantla ("SLO dışı") işaretlenir.
+  - Yük eksenli çizgiler: throughput, TTFT, TPOT/ITL, E2E. SLO'yu karşılamayan yük seviyeleri hafif kırmızı bantla ("SLO dışı") işaretlenir. Ölçü p95'tir: yalnız p99 SLO çizgisini geçerse bant çıkmaz.
   - SLO haritası: her yüzdelik (p50/p90/p95/p99) ve her yük seviyesi için değerin SLO'nun kaç katı olduğu. Mavi hedefin altında, gri sınırda, kırmızı üstünde.
   - TTFT ve TPOT dağılım eğrileri (kümülatif): her yük seviyesinde isteklerin yüzde kaçının SLO'yu tuttuğu doğrudan okunur.
   - Girdi uzunluğu ↔ TTFT: her nokta bir istek; eğim prefill maliyetini, dikey yayılma kuyruğu gösterir.
@@ -654,7 +654,7 @@ Arayüzde endpoint tipi `Service`, name `ibench-mock`, namespace `inference-benc
 | `IBENCH_BEHIND_PROXY=1` | `deployment.yaml`'da ayarlı. Testin sahibi `X-Forwarded-User` header'ından (oauth-proxy `--pass-user-headers`) alınır ve geçmiş listesinde görünür. Testi yalnızca sahibi veya `IBENCH_ADMINS` içindeki bir kullanıcı durdurabilir/silebilir. Sahibi olmayan testi (lokal kullanım) herkes değiştirebilir. Bu yalnızca Service ve NetworkPolicy sadece proxy portunu (8443) açtığı için güvenlidir; 8080'i dışarı açma. |
 | `IBENCH_ADMINS=a,b` | Her testi durdurup silebilen kullanıcılar. |
 | `IBENCH_NAMESPACES=ns1,ns2` | `service`/`route`/`pod` endpoint'leri yalnızca bu namespace'lerde (arayüz ve API). Boş = her namespace (eski davranış). Düz `url` sınırlanmaz. "Kümeden seç"i (`/api/discover`) de sınırlar. |
-| `IBENCH_HOSTS=ad1,ad2` | Yalnızca `IBENCH_TOKEN` ve `IBENCH_BEHIND_PROXY` yokken: `serve`'in hangi alan adlarıyla açılabileceği. IP adresleri, `localhost` ve noktasız adlar (`http://ibench:8080`) her zaman açıktır, başka bir ad `403` alır. DNS rebinding'i önler: kötü niyetli bir web sayfası kendi alan adını bu makineye yönlendirip testleri okuyamaz ya da silemez. |
+| `IBENCH_HOSTS=ad1,ad2` | Yalnızca `IBENCH_TOKEN` ve `IBENCH_BEHIND_PROXY` yokken: `serve`'in hangi alan adlarıyla açılabileceği (port yazmak gerekmez, yazılırsa dikkate alınmaz). IP adresleri, `localhost` ve noktasız adlar (`http://ibench:8080`) her zaman açıktır, başka bir ad `403` alır. DNS rebinding'i önler: kötü niyetli bir web sayfası kendi alan adını bu makineye yönlendirip testleri okuyamaz ya da silemez. |
 | `IBENCH_TOKEN=...` | OpenShift dışında: her `/api` isteği `Authorization: Bearer <token>` ister. Tarayıcıda bir kez `/?token=<token>` aç (veya arayüz sorunca gir); cookie'de saklanır. |
 
 `serve`, loopback dışı bir adreste `IBENCH_TOKEN` ve `IBENCH_BEHIND_PROXY` olmadan dinlerse uyarı yazar. Bağlantı-yerel adreslere (bulut metadata `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`) istek `serve` ve `run` için her zaman reddedilir.

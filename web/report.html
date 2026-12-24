@@ -65,14 +65,19 @@ const stages = run => { const m = new Map(); (run.stages || []).forEach(s => { i
 const tok = s => s.out_tok_per_s;   // stage average: the one headline number, the same as in the CLI, summary.json, CSV and the plan; steady has its own line and column
 const maxBy = (a, fn) => a.reduce((b, x) => fn(x) > fn(b) ? x : b, a[0]);
 
-function recommend(run) {                      // port of bench.recommend: highest level whose every stage meets the SLO
-  const slo = run.config.slo, all = run.stages || [];
+// levels with a stage that misses the SLO
+function sloFails(run) {
+  const slo = run.config.slo;
   const ok = s => s.items_per_s != null                    // embeddings / rerank stage: p95 E2E (Go: meetsSLOItems)
     ? s.e2e && s.errors <= 0.01 * s.requests && s.e2e.p95 <= slo.e2e_ms
     : s.ttft && s.errors <= 0.01 * s.requests && s.ttft.p95 <= slo.ttft_ms && (!s.tpot || s.tpot.p95 <= slo.tpot_ms);
-  const fail = new Set(all.filter(s => !ok(s)).map(s => s.level));
+  return new Set((run.stages || []).filter(s => !ok(s)).map(s => s.level));
+}
+
+function recommend(run) {                      // port of bench.recommend: highest level whose every stage meets the SLO
+  const fail = sloFails(run);
   let best = null;
-  for (const s of all) if (!fail.has(s.level) && (!best || s.level >= best.level)) best = s;
+  for (const s of run.stages || []) if (!fail.has(s.level) && (!best || s.level >= best.level)) best = s;
   return best;
 }
 
@@ -298,13 +303,18 @@ function sloLines(lay, runs, key, log) {
   return lay;
 }
 
-// shade the load levels beyond the SLO capacity (x is the log load axis of chart())
+// shade every load level that misses the SLO, also one below the capacity (x is the log load axis of chart())
 function band(lay, run) {
-  const st = stages(run), rec = recommend(run), i = rec ? st.findIndex(s => s.level === rec.level) : -1, n = st.length;
-  if (i === n - 1) return lay;
-  const x0 = i < 0 ? st[0].level / 1.25 : Math.sqrt(st[i].level * st[i + 1].level);
-  return add(lay, {type: "rect", xref: "x", yref: "paper", x0, x1: st[n - 1].level * 1.25, y0: 0, y1: 1, fillcolor: "rgba(227,73,72,0.09)", line: {width: 0}, layer: "below"},
-    {xref: "x", x: Math.log10(x0), xanchor: "left", yref: "paper", y: 1, yanchor: "top", text: " SLO dışı"});
+  const x = stages(run).map(s => s.level), fail = sloFails(run), n = x.length;
+  for (let i = 0, j; i < n; i = j + 1) {
+    j = i;
+    if (!fail.has(x[i])) continue;
+    while (j + 1 < n && fail.has(x[j + 1])) j++;               // levels i..j miss it: one area
+    const x0 = i ? Math.sqrt(x[i - 1] * x[i]) : x[0] / 1.25, x1 = j < n - 1 ? Math.sqrt(x[j] * x[j + 1]) : x[n - 1] * 1.25;
+    lay = add(lay, {type: "rect", xref: "x", yref: "paper", x0, x1, y0: 0, y1: 1, fillcolor: "rgba(227,73,72,0.09)", line: {width: 0}, layer: "below"},
+      {xref: "x", x: Math.log10(x0), xanchor: "left", yref: "paper", y: 1, yanchor: "top", text: " SLO dışı"});
+  }
+  return lay;
 }
 
 // every percentile at every load level as a multiple of its SLO: blue = below, gray = at the limit, red = above
@@ -646,9 +656,9 @@ const GLOSSARY = `
 <dt>TPOT</dt><dd>İlk token sonrası token başına ortalama süre: (E2E − TTFT) / (çıkış token − 1). Metnin akış hızı; 1000/TPOT = kullanıcının gördüğü tok/s.</dd>
 <dt>ITL</dt><dd>Ardışık iki stream parçası arası süre. p99 değeri akıştaki takılmaları gösterir.</dd>
 <dt>Prefill / Decode</dt><dd>Prefill girdinin tek seferde işlendiği, hesaplama ağırlıklı aşama; decode token'ların tek tek üretildiği, bellek bant genişliği ağırlıklı aşama. Sunucu değerleri vLLM /metrics histogramlarından alınır.</dd>
-<dt>Throughput, istek/s</dt><dd>Aşama ortalaması: ölçülen pencerede üretilen token ve işlenen istek, saniye başına. Pencereye taşan ısınma istekleri içeride kalan paylarıyla sayılır; bu yüzden istek/s × istek başına token = tok/s. "Kararlı" değer yalnız tüm yük açıkken geçen bölümdür, başlangıç ve bitiş hariçtir.</dd>
+<dt>Throughput, istek/s</dt><dd>Aşama ortalaması: ölçülen pencerede üretilen token ve işlenen istek, saniye başına. Pencereye taşan ısınma istekleri içeride kalan paylarıyla sayılır; bu yüzden istek/s × istek başına token ≈ tok/s (TTFT yanıt süresinin büyük kısmını kaplıyorsa tok/s %10 kadar yüksek çıkar). "Kararlı" değer yalnız tüm yük açıkken geçen bölümdür, başlangıç ve bitiş hariçtir.</dd>
 <dt>Goodput</dt><dd>Hem TTFT hem TPOT SLO'sunu karşılayan isteklerin oranı. Ham throughput yerine kapasite planlamasında bu kullanılmalı.</dd>
-<dt>SLO içi kapasite</dt><dd>p95 TTFT ve p95 TPOT hedefin altında, hata oranı %1'in altında kalan en yüksek yük seviyesi.</dd>
+<dt>SLO içi kapasite</dt><dd>p95 TTFT ve p95 TPOT hedefin altında, hata oranı %1'in altında kalan en yüksek yük seviyesi. Grafiklerde SLO'yu karşılamayan seviyeler pembe boyanır; ölçü p95'tir, yalnız p99'un SLO çizgisini geçmesi pembe yapmaz.</dd>
 <dt>KV cache</dt><dd>Aktif isteklerin bağlamını tutan GPU belleği. %100'e yaklaşınca yeni istekler kuyrukta bekler veya preempt edilir.</dd>
 <dt>Ağ/proxy ms</dt><dd>İstemcinin ölçtüğü ortalama TTFT ile vLLM'in kendi ortalama TTFT'si (/metrics) arasındaki fark: ağ, Route/gateway ve proxy katmanlarında geçen süre. İstemci kuyruğu hariçtir; sunucu TTFT'si yoksa boş.</dd>
 <dt>İstemci sağlığı</dt><dd>ibench sürecinin CPU kullanımı, 100 ms'lik zamanlayıcının gecikmesi ve ağ trafiği. CPU %85'in üstünde ya da gecikme p99 50 ms'nin üstünde ise sonuçlar istemci sınırlı olabilir (uyarı verilir).</dd>
@@ -712,7 +722,8 @@ const SECTIONS = {
 };
 
 function customReport(runs, ms, sections) {
-  return emptyWarn(runs, ms) + (sections && sections.length ? sections : ["summary", "charts", "table"]).map(k => SECTIONS[k](runs, ms)).join("");
+  const old = oldRatesWarn(runs);
+  return (old && `<div class="insights"><ul>${old}</ul></div>`) + emptyWarn(runs, ms) + (sections && sections.length ? sections : ["summary", "charts", "table"]).map(k => SECTIONS[k](runs, ms)).join("");
 }
 
 // ---------------------------------------------------------------- capacity plan (Go: capacity.go planFor; keep in step)
@@ -740,7 +751,16 @@ function planSection(runs) {
 
 // ---------------------------------------------------------------- page
 
-const runWarns = run => (run.warnings || []).map(w => `<li class="warn">${esc(w)}</li>`).join("") + (run.error ? `<li class="warn">Hata: ${esc(run.error)}</li>` : "");
+// Go: quality.go oldRates; keep in step
+const oldRates = run => { const v = (run.resolved || {}).ibench_version; return !!run.resolved && (!v || /^v?0\.([0-3](\.\d+)?|4(\.0)?)$/.test(v)); };
+function oldRatesWarn(runs) {
+  const old = runs.filter(oldRates);
+  if (!old.length) return "";
+  return `<li class="warn">${runs.length > 1 ? `<b>${old.map(r => esc(r.name)).join(", ")}</b>: 0.4.1` : "Bu test 0.4.1"} öncesi ibench ile ölçüldü. ` +
+    `İstek/s, giriş tok/s${runs.some(itemsRun) ? ", öğe/s" : ""} ve goodput istek/s gerçek değerden %20'ye kadar düşük olabilir; yeni testlerle bu metriklerde karşılaştırmayın. ` +
+    `${runs.some(r => !itemsRun(r)) ? "TTFT ve çıkış tok/s" : "Gecikme"} etkilenmez.</li>`;
+}
+const runWarns = run => oldRatesWarn([run]) + (run.warnings || []).map(w => `<li class="warn">${esc(w)}</li>`).join("") + (run.error ? `<li class="warn">Hata: ${esc(run.error)}</li>` : "");
 
 function render(runs) {
   if (!runs.length) return ["Inference Bench", "Test seçilmedi", ""];
@@ -750,7 +770,8 @@ function render(runs) {
     const par = parallelGroup(runs), sweep = runs.every(r => (r.group || {}).sweep === "input_tokens");
     const note = (par ? `<div class="insights"><ul><li class="warn">Bu hedefler aynı anda ölçüldü: aynı GPU'ları veya gateway'i paylaşıyorlarsa sonuçlar birbirini etkiler. İstemcinin CPU'su ve ağı da paylaşıldı.</li></ul></div>` : "") +
       (sweep ? `<div class="insights"><ul><li>Giriş uzunluğu taraması: aynı endpoint ve yük, yalnız giriş token sayısı değişti. SLO kapasitesinin birden düştüğü uzunluk, KV cache'in eşzamanlı istekleri taşıyamadığı noktayı gösterir.</li></ul></div>` : "");
-    const body = `${note}<h2>Özet</h2>${compareTable(runs)}${par ? totalTable(runs) : ""}<h2>Ne anlama geliyor?</h2>` +
+    const old = oldRatesWarn(runs);
+    const body = `${note}${old && `<div class="insights"><ul>${old}</ul></div>`}<h2>Özet</h2>${compareTable(runs)}${par ? totalTable(runs) : ""}<h2>Ne anlama geliyor?</h2>` +
       runs.map(r => `<div class="insights"><ul><li>${insights(r)[0]}</li></ul></div>`).join("") +
       `<h2>Karşılaştırma grafikleri</h2><div class="grid">${sweep ? sweepChart(runs) : ""}${compareCharts(runs).join("")}</div><h2>Terimler</h2>${GLOSSARY}`;
     const g = runs[0].group, same = g && runs.every(r => r.group && r.group.id === g.id);

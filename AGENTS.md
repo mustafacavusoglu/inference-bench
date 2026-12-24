@@ -46,7 +46,7 @@ cd inference-bench
 ./bin/ibench version
 ```
 
-The last command prints the version, for example `0.4.1`.
+The last command prints the version, for example `0.4.2`.
 `bin/ibench` is a shell script. It reads `uname -m` and starts `bin/ibench-linux-amd64` or `bin/ibench-linux-arm64`.
 Both binaries are static Linux binaries. They need no Go, no Python and no packages.
 
@@ -109,7 +109,7 @@ This line means: measurement, load level 2 of 7, level value 2, 19 of 64 request
 | Column | Meaning |
 |---|---|
 | `seviye` | Load level: concurrent requests in `concurrency` mode, requests per second in `rate` mode |
-| `istek/s` | Requests per second. A warmup request that overlaps the measured window counts with the part inside the window, thus `istek/s` × output tokens = `çıkış tok/s`. |
+| `istek/s` | Requests per second. A warmup request that overlaps the measured window counts with the part inside the window, thus `istek/s` × output tokens ≈ `çıkış tok/s`. With a long `TTFT`, `çıkış tok/s` is up to about 10% higher. |
 | `çıkış tok/s` | Output tokens per second for the full system |
 | `TTFT p50`, `TTFT p95` | Time to first token in ms |
 | `TPOT p50`, `TPOT p95` | Time per output token in ms |
@@ -448,7 +448,8 @@ Most messages are Turkish. Find the message text in this table.
 | `Permission denied` when you start the binary | The file is not executable, or the directory does not permit execution | Run `chmod +x`, or copy the binary to `/tmp` |
 | `read-only file system` | The output directory is not writable | Write to `/tmp` |
 | `uyarı: GPU telemetrisi` | Warning only. No GPU data is available. | Continue. The latency and throughput numbers are valid. |
-| `uyarı: vLLM /metrics okunamadı` | Warning only. No server metrics are available. | Continue. The report has no queue, prefill and KV cache data. |
+| `uyarı: vLLM /metrics okunamadı` | Warning only. No server metrics are available. The key and the headers go only to a `metrics_url` on the same server as the endpoint. | Continue. The report has no queue, prefill and KV cache data. To get it, use a `metrics_url` that needs no key. |
+| `0.4.1 öncesi sürümle ölçülmüş` | `compare` or `baseline`, embeddings and rerank only: one of the runs is from an old version with a low `öğe/s`. Exit code `2`. | Measure the old run again with this version. |
 | `metadata adresine istek engellendi` | The address is link-local (for example `169.254.169.254`). `ibench` refuses these addresses. | Use the address of the model server |
 | `küme dışında çalışıyor: kümeden model listesi` | `serve` only: "Kümeden seç" works only when `ibench serve` runs in a pod | Enter the endpoint by hand |
 | `güncellenemedi` or `hazır olmadı` or `rollout ilerlemiyor` | `sweep` with `runtime: openshift`: the patch was refused (no permission: `openshift/rbac-sweep.yaml` is not applied), or the rollout did not become ready in `ready_timeout_s` | Tell the user. Do not apply RBAC yourself. |
