@@ -514,6 +514,21 @@ function timeline(run, label) {
   return chart("Zaman çizelgesi — yük, kuyruk, canlı throughput, KV cache ve GPU" + (label ? ` · ${label}` : ""), out, lay, {height: 140 + 170 * n, wide: true});
 }
 
+// where a request's time goes, per model at every load level: stacked bars on a two-level axis (level, model).
+// Server split (queue/prefill/decode from vLLM /metrics) when every run has it, else the client split (TTFT/decode).
+function breakdownCompare(runs) {
+  const card = cssv("--card"), server = runs.every(r => stages(r).some(s => s.server && s.server.prefill_ms != null));
+  const parts = server ? [["queue_ms", "Kuyruk"], ["prefill_ms", "Prefill"], ["decode_ms", "Decode"]] : [["ttft", "İlk token (TTFT)"], ["decode", "Decode"]];
+  const val = (s, k) => server ? (s.server && s.server.prefill_ms != null ? s.server[k] || 0 : null) : g(s, k, "mean");
+  const rows = levelsOf(runs).flatMap(l => runs.map(r => [r, stages(r).find(s => s.level === l)]).filter(([, s]) => s).map(([r, s]) => [lvl(r, l), r.name, s]));
+  const bars = parts.map(([k, name], i) => ({type: "bar", name, x: [rows.map(x => x[0]), rows.map(x => x[1])], y: rows.map(([, , s]) => val(s, k)),
+    marker: {color: C[i + 2], line: {width: 1, color: card}}, hovertemplate: `%{x}<br>${name}: %{y:,.0f} ms<extra></extra>`}));
+  const src = server ? "sunucu (vLLM /metrics)" : "istemci (TTFT = kuyruk + prefill + ağ)";
+  return chart(`İstek süresi dağılımı — her yükte model başına, ${src}`, bars,
+    {barmode: "stack", bargap: 0.25, legend: {orientation: "h", y: 1.0, yanchor: "bottom", x: 1, xanchor: "right", traceorder: "normal"}, xaxis: {type: "multicategory", tickangle: -30}, yaxis: {title: {text: "ortalama ms"}}, hovermode: "closest", margin: {l: 56, r: 16, t: 36, b: 110}},
+    {height: 420, wide: true});
+}
+
 function compareCharts(runs) {
   const xl = levelsOf(runs), out = [];
   const allItems = runs.every(itemsRun);
@@ -541,6 +556,8 @@ function compareCharts(runs) {
     out.push(chart("Verim ↔ kullanıcı deneyimi (sağ üst = iyi)", tr,
       {xaxis: {title: {text: "Sistem throughput (tok/s)"}}, yaxis: {title: {text: "Kullanıcı başına tok/s"}}, hovermode: "closest"}));
   }
+
+  if (!allItems) out.push(breakdownCompare(runs));
 
   // headline numbers side by side: one bar per run (its colour), grouped by measure
   const cats = allItems ? ["SLO noktasında öğe/s", "Tepe öğe/s"] : ["SLO noktasında tok/s", "Tepe tok/s"], card = cssv("--card");
