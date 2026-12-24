@@ -523,8 +523,13 @@ function breakdownCompare(runs) {
   const rows = levelsOf(runs).flatMap(l => runs.map(r => [r, stages(r).find(s => s.level === l)]).filter(([, s]) => s).map(([r, s]) => [lvl(r, l), r.name, s]));
   const bars = parts.map(([k, name], i) => ({type: "bar", name, x: [rows.map(x => x[0]), rows.map(x => x[1])], y: rows.map(([, , s]) => val(s, k)),
     marker: {color: C[i + 2], line: {width: 1, color: card}}, hovertemplate: `%{x}<br>${name}: %{y:,.0f} ms<extra></extra>`}));
+  // the whole bar is the request's end-to-end time: write it on top (client E2E mean, which also holds the network)
+  const tot = rows.map(([, , s]) => g(s, "e2e", "mean")), top = rows.map(([, , s], j) => Math.max(tot[j] || 0, parts.reduce((a, [k]) => a + (val(s, k) || 0), 0)));
+  bars.push({type: "scatter", mode: "text", x: bars[0].x, y: top, text: tot.map(v => v == null ? "" : v >= 1000 ? f(v / 1000, 2) + " s" : f(v) + " ms"),
+    textposition: "top center", textfont: {size: 11, color: cssv("--text")}, showlegend: false, cliponaxis: false,
+    hovertemplate: "%{x}<br>uçtan uca (E2E) ort.: %{text}<extra></extra>"});
   const src = server ? "sunucu (vLLM /metrics)" : "istemci (TTFT = kuyruk + prefill + ağ)";
-  return chart(`İstek süresi dağılımı — her yükte model başına, ${src}`, bars,
+  return chart(`Uçtan uca süre (E2E) ve dağılımı — her yükte model başına, ${src}; çubuğun üstü ortalama E2E`, bars,
     {barmode: "stack", bargap: 0.25, legend: {orientation: "h", y: 1.0, yanchor: "bottom", x: 1, xanchor: "right", traceorder: "normal"}, xaxis: {type: "multicategory", tickangle: -30}, yaxis: {title: {text: "ortalama ms"}}, hovermode: "closest", margin: {l: 56, r: 16, t: 36, b: 110}},
     {height: 420, wide: true});
 }
