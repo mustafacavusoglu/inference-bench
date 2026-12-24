@@ -236,3 +236,16 @@ func TestServeGroupComparisons(t *testing.T) {
 		t.Error("index.html: comparison link not escaped")
 	}
 }
+
+// The baseline of a comparison is the reference of the report's "Fark" table: its index goes into the view.
+func TestReportViewBaseline(t *testing.T) {
+	sp := reportSpec{Title: "x", Runs: []specRun{{File: "a"}, {File: "b"}}, Baseline: "b"}
+	_, view, err := buildReportView(sp, "x", func(string) ([]byte, error) { return []byte("{}"), nil })
+	if err != nil || !strings.Contains(string(view), `"baseline":1`) {
+		t.Fatal(err, string(view))
+	}
+	sp.Baseline = ""
+	if _, view, _ = buildReportView(sp, "x", func(string) ([]byte, error) { return []byte("{}"), nil }); strings.Contains(string(view), "baseline") {
+		t.Fatal(string(view))
+	}
+}

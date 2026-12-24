@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"math"
 	"math/rand"
@@ -1177,7 +1178,13 @@ type Runner struct {
 	root, metricsURL string
 	model            string
 	ignoreEOS        bool
-	rnd              *rand.Rand
+	rnd              *rand.Rand // prompt content; each load level reseeds it (stageRand)
+	nrnd             *rand.Rand // nonces and calibration words: per target, see execute
+	seed             int64      // the content seed (resolved.seed)
+	levelN           map[float64]int
+	idx              int           // target index in a group (0 for a single run)
+	share            *promptShare  // same_prompts of a group (multi.go); nil = own seed and calibration
+	pcal             *Calibration  // the calibration that sets word counts (the group's when shared)
 	deck             []int         // dataset rows not yet used in the current shuffle
 	estE2E           time.Duration // expected request duration, spreads the worker starts of a level
 	vocab            []string
@@ -1400,28 +1407,53 @@ func shortErr(err error) string {
 }
 
 func (rn *Runner) wordsFor(tokens int) int {
-	c := rn.run.Calibration
+	c := rn.pcal
 	return max(1, int(math.Round((float64(tokens)-c.OverheadTokens)/c.TokensPerWord)))
 }
 
-func (rn *Runner) words(n int) string {
+func (rn *Runner) words(n int) string { return rn.wordsWith(rn.rnd, n) }
+
+// nonce is the random lead of a user message, from the target's own source.
+func (rn *Runner) nonce() string { return rn.wordsWith(rn.nrnd, nonceWords) }
+
+func (rn *Runner) wordsWith(r *rand.Rand, n int) string {
 	w := make([]string, n)
 	for i := range w {
-		w[i] = rn.vocab[rn.rnd.Intn(len(rn.vocab))]
+		w[i] = rn.vocab[r.Intn(len(rn.vocab))]
 	}
 	return strings.Join(w, " ")
+}
+
+// subSeed derives an independent seed from seed and key.
+func subSeed(seed int64, key string) int64 {
+	h := fnv.New64a()
+	fmt.Fprintf(h, "%d/%s", seed, key)
+	return int64(h.Sum64())
+}
+
+// stageRand gives each load level its own content source, derived from the seed and the level (and how often
+// that level was measured: load.search confirm). So the prompts of a level do not depend on earlier levels or
+// on how many extra requests min_duration_s added, and every target of a group gets the same prompts at the
+// same level. Dataset rows are shuffled per level.
+func (rn *Runner) stageRand(level float64) {
+	if rn.levelN == nil {
+		rn.levelN = map[float64]int{}
+	}
+	rn.levelN[level]++
+	rn.rnd, rn.deck = rand.New(rand.NewSource(subSeed(rn.seed, fmt.Sprintf("level/%g/%d", level, rn.levelN[level])))), nil
 }
 
 const nonceWords = 4
 
 // withNonce copies msgs and starts the first user message with random words, so no two requests (in this
-// run, another level or an earlier run) share a first KV block and vLLM's prefix cache cannot skip their
-// prefill. Messages before it (the shared_prefix_tokens system prompt) stay shared on purpose.
+// run, another level, an earlier run or another target of the group) share a first KV block and vLLM's
+// prefix cache cannot skip their prefill. Messages before it (the shared_prefix_tokens system prompt) stay
+// shared on purpose. The nonce comes from rn.nrnd, so the text after it is the same for every target.
 func (rn *Runner) withNonce(msgs []Message) []Message {
 	out := append([]Message(nil), msgs...)
 	for i, m := range out {
 		if c, ok := m.Content.(string); ok && m.Role == "user" {
-			out[i].Content = rn.words(nonceWords) + "\n" + c
+			out[i].Content = rn.nonce() + "\n" + c
 			break
 		}
 	}
@@ -1465,7 +1497,7 @@ func (rn *Runner) buildPool(n int) ([]Req, error) {
 		if len(rows) == 0 {
 			return nil, errors.New("ShareGPT veri seti bu binary'de yok; sentetik ya da özel veri seti kullanın")
 		}
-		tpw := rn.run.Calibration.TokensPerWord
+		tpw := rn.pcal.TokensPerWord
 		for i := 0; i < n; i++ {
 			r := rows[rn.draw(len(rows))]
 			mt := min(ds.OutputTokens, max(4, int(math.Round(float64(r.OutputWords)*tpw))))
@@ -1726,7 +1758,7 @@ func (rn *Runner) calibrate(ctx context.Context) error {
 		return rn.calibrateItems(ctx)
 	}
 	mk := func(words, maxTok int) Req {
-		return Req{Messages: []Message{{"user", rn.words(words)}}, MaxTokens: maxTok}
+		return Req{Messages: []Message{{"user", rn.wordsWith(rn.nrnd, words)}}, MaxTokens: maxTok}
 	}
 	r1 := rn.send(ctx, mk(100, 16), rn.ignoreEOS, time.Time{})
 	if !r1.OK && rn.ignoreEOS {
@@ -1892,10 +1924,19 @@ func (rn *Runner) runStage(ctx context.Context, level float64, reqs []Req) []Res
 func (rn *Runner) execute(ctx context.Context) error {
 	cfg, load := rn.cfg, rn.cfg.Load
 	seed := cfg.Seed
+	if sh := rn.share; sh != nil {
+		seed = sh.seed
+		if rn.idx == sh.owner { // a failure before calibration must not leave the other targets waiting
+			defer sh.publish(&Calibration{TokensPerWord: 1.3})
+		}
+	}
 	if seed == 0 {
 		seed = time.Now().UnixNano()
 	}
-	rn.rnd = rand.New(rand.NewSource(seed))
+	// Content (rnd) comes from the seed alone; nonces (nrnd) also from the target index, so two targets on
+	// one server never share a prompt prefix while the text after the nonce is the same.
+	rn.seed, rn.rnd = seed, rand.New(rand.NewSource(seed))
+	rn.nrnd = rand.New(rand.NewSource(subSeed(seed, fmt.Sprintf("nonce/%d", rn.idx))))
 	rn.vocab = vocabulary()
 	rn.ignoreEOS = cfg.IgnoreEOS
 	var err error
@@ -1954,6 +1995,18 @@ func (rn *Runner) execute(ctx context.Context) error {
 	if err := rn.calibrate(ctx); err != nil {
 		return err
 	}
+	rn.pcal = rn.run.Calibration
+	if sh := rn.share; sh != nil { // word counts from one calibration, so every target gets the same texts
+		if rn.idx == sh.owner {
+			sh.publish(rn.pcal)
+		}
+		select {
+		case <-sh.ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		rn.pcal = sh.cal
+	}
 
 	rn.t0 = time.Now()
 	tctx, stopTele := context.WithCancel(ctx)
@@ -1987,6 +2040,7 @@ func (rn *Runner) execute(ctx context.Context) error {
 			n, first = max(n, int(level)*4), int(level)
 		}
 		n *= mult
+		rn.stageRand(level)
 		reqs, err := rn.buildPool(n + first)
 		if err != nil {
 			return Stage{}, err

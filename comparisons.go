@@ -205,7 +205,7 @@ func runComparisons(w io.Writer, dir string, cs []Comparison, done map[string][]
 		file := "compare-" + fileSlug(c.Name, "karsilastirma", taken) + ".html" // before a skip: names stay stable
 		cr := ComparisonResult{Name: c.Name, Members: []string{}}
 		runs := map[string][]byte{}
-		sp := reportSpec{Title: c.Name, Metrics: c.Metrics, Sections: c.Sections, Plan: c.Plan}
+		sp := reportSpec{Title: c.Name, Metrics: c.Metrics, Sections: c.Sections, Plan: c.Plan, Baseline: c.Baseline}
 		for _, t := range c.Targets {
 			if b, ok := done[t]; ok {
 				runs[t] = b
@@ -311,7 +311,7 @@ func (s *server) groupCompare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := g.Comparisons[i]
-	sp := reportSpec{Title: c.Name, Metrics: c.Metrics, Sections: c.Sections, Plan: c.Plan}
+	sp := reportSpec{Title: c.Name, Metrics: c.Metrics, Sections: c.Sections, Plan: c.Plan, Baseline: ids[c.Baseline]}
 	for _, t := range c.Targets {
 		if id, ok := ids[t]; ok {
 			sp.Runs = append(sp.Runs, specRun{File: id})

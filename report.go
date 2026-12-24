@@ -105,6 +105,8 @@ type reportSpec struct {
 	Plan    *PlanCfg  `json:"plan,omitempty"` // capacity plan for the report (capacity.go); overrides config.plan of the runs
 	// Sections: render order of the custom report (reportSections); empty = summary, charts, table.
 	Sections []string `json:"sections"`
+	// Baseline: the File of the reference member (a comparison's baseline); not settable from report.json.
+	Baseline string `json:"-"`
 }
 
 var reportSections = []string{"summary", "charts", "table", "insights", "timeline", "kpis"}
@@ -204,11 +206,15 @@ func buildReportView(sp reportSpec, label string, load func(file string) ([]byte
 		Metrics  []metricDef `json:"metrics"`
 		Plan     *PlanCfg    `json:"plan,omitempty"`
 		Sections []string    `json:"sections,omitempty"`
+		Baseline *int        `json:"baseline,omitempty"` // index in runs: the reference of the "Fark" table
 	}{Title: sp.Title, Metrics: []metricDef{}, Plan: sp.Plan}
 	if err := validatePlanCfg(sp.Plan); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", label, err)
 	}
-	for _, r := range sp.Runs {
+	for i, r := range sp.Runs {
+		if sp.Baseline != "" && r.File == sp.Baseline {
+			v.Baseline = ptr(i)
+		}
 		if r.File == "" {
 			return nil, nil, fmt.Errorf("%s: runs içinde dosya adı boş", label)
 		}

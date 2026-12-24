@@ -106,7 +106,7 @@ func (c Config) validateAPI() error {
 // text is one synthetic input of about tokens tokens. The random lead words (nonce) keep two inputs from
 // sharing a first KV block, so vLLM's prefix cache cannot skip the work.
 func (rn *Runner) text(tokens int) string {
-	return rn.words(nonceWords) + " " + rn.words(max(1, rn.wordsFor(tokens)-nonceWords))
+	return rn.nonce() + " " + rn.words(max(1, rn.wordsFor(tokens)-nonceWords))
 }
 
 // buildItemsPool makes n requests. Req.Messages carries the inputs: embeddings = the texts; rerank =
@@ -253,9 +253,9 @@ func checkItems(kind string, raw []byte, want int) (int, int, error) {
 // The chat calibration (max_tokens, ignore_eos) does not apply to these APIs.
 func (rn *Runner) calibrateItems(ctx context.Context) error {
 	mk := func(words int) Req {
-		msgs := []Message{{"user", rn.words(words)}}
+		msgs := []Message{{"user", rn.wordsWith(rn.nrnd, words)}}
 		if rn.cfg.apiKind() == apiRerank {
-			msgs = append([]Message{{"query", rn.words(4)}}, msgs...)
+			msgs = append([]Message{{"query", rn.wordsWith(rn.nrnd, 4)}}, msgs...)
 		}
 		return Req{Messages: msgs}
 	}

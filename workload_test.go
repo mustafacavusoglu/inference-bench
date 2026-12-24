@@ -95,7 +95,7 @@ func TestWorkloadStage(t *testing.T) {
 }
 
 func TestImagePayload(t *testing.T) {
-	rn := &Runner{cfg: Config{Dataset: DatasetCfg{Images: &ImageCfg{Count: 2, Width: 512, Height: 256}}}, rnd: rand.New(rand.NewSource(1)), vocab: []string{"w"}}
+	rn := &Runner{cfg: Config{Dataset: DatasetCfg{Images: &ImageCfg{Count: 2, Width: 512, Height: 256}}}, rnd: rand.New(rand.NewSource(1)), nrnd: rand.New(rand.NewSource(2)), vocab: []string{"w"}}
 	msgs := rn.withNonce([]Message{{"system", "s"}, {"user", "hello"}})
 	if msgs[0].Content != "s" {
 		t.Fatal("system message changed")

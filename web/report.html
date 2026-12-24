@@ -23,7 +23,8 @@ button{background:var(--card);color:var(--text);border:1px solid var(--line);bor
 .tbl{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:12px}
 table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
 th,td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--text-2);font-weight:500}
-td:first-child,th:first-child{text-align:left}td.bad{color:var(--bad);font-weight:600}
+td:first-child,th:first-child{text-align:left}td.bad{color:var(--bad);font-weight:600}td.good{color:var(--good);font-weight:600}
+th.gs,td.gs{border-left:1px solid var(--line)}th[colspan]{text-align:center}th.mh{max-width:130px;overflow:hidden;text-overflow:ellipsis}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin:0}
 dt{color:var(--text-2)}dd{margin:0;word-break:break-word}.warn{color:var(--bad)}
@@ -295,11 +296,14 @@ const sloH = (lay, y, label, log, color) => add(lay, {type: "line", xref: "paper
   {xref: "paper", x: 0, xanchor: "left", yref: "y", y: log ? Math.log10(y) : y, yanchor: "bottom", text: `SLO ${label}`, ...(color ? {font: {size: 11, color}} : {})});
 
 // SLO line(s) for one metric (key = "ttft_ms" / "tpot_ms"): one red line when every run has the same limit,
-// else one dashed line per run in that run's colour
+// else one dashed line per distinct limit in the colour of its first run, labelled with the runs that share it
 function sloLines(lay, runs, key, log) {
   const lim = runs.map(r => r.config.slo[key]);
   if (lim.every(v => v === lim[0])) return sloH(lay, lim[0], `${G(lim[0])} ms`, log);
-  runs.forEach((r, i) => { lay = sloH(lay, lim[i], `${r.name} ${G(lim[i])} ms`, log, C[i % C.length]); });
+  [...new Set(lim)].forEach(v => {
+    const i = lim.indexOf(v);
+    lay = sloH(lay, v, `${runs.filter((_, j) => lim[j] === v).map(r => r.name).join(", ")} ${G(v)} ms`, log, C[i % C.length]);
+  });
   return lay;
 }
 
@@ -513,15 +517,20 @@ function timeline(run, label) {
 function compareCharts(runs) {
   const xl = levelsOf(runs), out = [];
   const allItems = runs.every(itemsRun);
+  // [title, y axis, value, SLO key, every stage (also levels where all requests failed)]
   const specs = allItems ? [
-    ["Throughput (öğe/s)", "öğe / s", s => s.items_per_s], ["Goodput %", "% istek", s => s.goodput_pct],
-    ["E2E p95", "ms", s => g(s, "e2e", "p95"), "e2e_ms"], ["E2E p50", "ms", s => g(s, "e2e", "p50")]] : [
-    ["Throughput (çıkış tok/s)", "token / s", tok],
-    ["Goodput %", "% istek", s => s.goodput_pct],
-    ["TTFT p95", "ms", s => g(s, "ttft", "p95"), "ttft_ms"], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95"), "tpot_ms"],
-    ["Uçtan uca yanıt süresi p95", "saniye", s => g(s, "e2e", "p95") / 1000]];
-  for (const [title, yt, fn, limKey] of specs) {
-    const tr = runs.map((r, i) => { const st = stages(r); return line(st.map(s => s.level), st.map(fn), r.name, C[i % C.length]); });
+    ["Throughput (öğe/s)", "öğe / s", s => s.items_per_s], ["İstek/s", "istek / s", s => s.req_per_s],
+    ["E2E p50", "ms", s => g(s, "e2e", "p50")], ["E2E p95", "ms", s => g(s, "e2e", "p95"), "e2e_ms"],
+    ["Goodput %", "% istek", s => s.goodput_pct], ["Hata oranı %", "% istek", errPct, null, true]] : [
+    ["Throughput (çıkış tok/s)", "token / s", tok], ["İstek/s", "istek / s", s => s.req_per_s],
+    ["TTFT p50", "ms", s => g(s, "ttft", "p50")], ["TTFT p95", "ms", s => g(s, "ttft", "p95"), "ttft_ms"],
+    ["TPOT p50", "ms / token", s => g(s, "tpot", "p50")], ["TPOT p95", "ms / token", s => g(s, "tpot", "p95"), "tpot_ms"],
+    ["ITL p99", "ms / token", s => g(s, "itl", "p99")],
+    ["Uçtan uca yanıt süresi p50", "saniye", s => g(s, "e2e", "p50") / 1000], ["Uçtan uca yanıt süresi p95", "saniye", s => g(s, "e2e", "p95") / 1000],
+    ["Goodput %", "% istek", s => s.goodput_pct], ["Hata oranı %", "% istek", errPct, null, true],
+    ["Kullanıcı başına çıkış tok/s (1000 / TPOT p50)", "token / s", s => num(s.user_tok_per_s)]];
+  for (const [title, yt, fn, limKey, raw] of specs) {
+    const tr = runs.map((r, i) => { const st = raw ? allStages(r) : stages(r); return line(st.map(s => s.level), st.map(s => { const v = fn(s); return valid(v) ? v : null; }), r.name, C[i % C.length]); });
     const ylog = yt === "ms" || yt === "saniye", lay = {xaxis: {title: {text: "Yük"}}, yaxis: {title: {text: yt}}};
     out.push(chart(title, tr, limKey ? sloLines(lay, runs, limKey, ylog && logAxis) : lay, {xlog: xl, ylog}));
   }
@@ -539,6 +548,7 @@ function compareCharts(runs) {
   const bars = runs.map((r, i) => { const st = stages(r), rec = recommend(r), y = [rec ? thr(rec) : 0, st.length ? thr(maxBy(st, thr)) : 0]; return {
     type: "bar", x: cats, y, name: r.name, text: y.map(v => v ? f(v) : "SLO yok"), textposition: "outside", cliponaxis: false,
     marker: {color: C[i % C.length], cornerradius: 4, line: {width: 1, color: card}}}; });
+  if (out.length % 2) out[out.length - 1] = out[out.length - 1].replace('class="card"', 'class="card wide"');   // no hole in the grid
   out.unshift(chart("Kapasite özeti — SLO içinde ve tepe noktada üretim", bars,
     {barmode: "group", bargap: 0.3, yaxis: {title: {text: allItems ? "öğe / s" : "token / s"}}, hovermode: "closest"}, {wide: true}));
   return out;
@@ -619,6 +629,103 @@ function totalTable(runs) {
     `<td><b>${f(runs.reduce((a, r) => a + tok(at(r, l)), 0))}</b></td></tr>`);
   return `<h2>Toplam çıkış tok/s (hedefler aynı anda)</h2>` + table(["Yük (hedef başına)", ...runs.map(r => r.name), "Toplam"], rows) +
     `<div class="sub">Yaklaşık: aynı yük seviyesindeki aşamalar aynı anda başlar ama farklı sürede biter.</div>`;
+}
+
+// ---------------------------------------------------------------- comparison tables (runs.length > 1)
+
+// every stage by level, also levels where all requests failed; of a level measured twice the last one
+const allStages = run => { const m = new Map(); (run.stages || []).forEach(s => m.set(s.level, s)); return [...m.values()].sort((a, b) => a.level - b.level); };
+const measuredAt = (run, l) => stages(run).find(s => s.level === l);
+const anyAt = (run, l) => allStages(run).find(s => s.level === l);
+const errPct = s => s && s.requests ? s.errors / s.requests * 100 : null;
+const valid = v => typeof v === "number" && !isNaN(v);
+const dotName = (r, i) => `<span class="dot" style="background:${C[i % C.length]}"></span>${esc(r.name)}`;
+const table2 = (head, rows) => EXP + `<div class="tbl"><table><thead>${head}</thead><tbody>${rows.join("")}</tbody></table></div>`;
+// two header rows: a metric over one sub-column per run (CSV/Markdown export keeps both rows)
+const groupHead = (names, runs, idx) => `<tr><th>Yük</th>${names.map(n => `<th class="gs" colspan="${idx.length}">${esc(n)}</th>`).join("")}</tr>` +
+  `<tr><th></th>${names.map(() => idx.map((i, k) => `<th class="mh${k ? "" : " gs"}" title="${esc(runs[i].name)}">${dotName(runs[i], i)}</th>`).join("")).join("")}</tr>`;
+const allLevels = runs => [...new Set(runs.flatMap(r => (r.stages || []).map(s => s.level)))].sort((a, b) => a - b);
+
+// [label, value(stage), digits, better (1 higher, -1 lower, 0 not ranked), SLO key of the value, from every stage]
+function cmpMetrics(runs) {
+  return runs.every(itemsRun) ? [
+    [`${itemName(runs[0])}/s`, s => s.items_per_s, 1, 1], ["İstek/s", s => s.req_per_s, 2, 1],
+    ["E2E p50 (ms)", s => g(s, "e2e", "p50"), 0, -1], ["E2E p95 (ms)", s => g(s, "e2e", "p95"), 0, -1, "e2e_ms"],
+    ["Goodput %", s => s.goodput_pct, 0, 1], ["Hata", s => s.errors, 0, -1, null, true], ["Giriş token ort.", s => s.in_tokens_mean, 0, 0]] : [
+    ["Çıkış tok/s", tok, 0, 1], ["İstek/s", s => s.req_per_s, 2, 1],
+    ["TTFT p50 (ms)", s => g(s, "ttft", "p50"), 0, -1], ["TTFT p95 (ms)", s => g(s, "ttft", "p95"), 0, -1, "ttft_ms"],
+    ["TPOT p50 (ms)", s => g(s, "tpot", "p50"), 1, -1], ["TPOT p95 (ms)", s => g(s, "tpot", "p95"), 1, -1, "tpot_ms"],
+    ["E2E p95 (s)", s => g(s, "e2e", "p95") / 1000, 2, -1], ["Goodput %", s => s.goodput_pct, 0, 1],
+    ["Hata", s => s.errors, 0, -1, null, true], ["Giriş token ort.", s => s.in_tokens_mean, 0, 0], ["Çıkış token ort.", s => s.out_tokens_mean, 0, 0]];
+}
+
+// indices of the best value (as shown, rounded to d); none with fewer than 2 values or when all are equal
+function bestOf(vals, better, d) {
+  const r = vals.map(v => valid(v) ? Number(v.toFixed(d)) : null), ok = r.filter(v => v != null);
+  if (!better || ok.length < 2 || ok.every(v => v === ok[0])) return new Set();
+  const b = better > 0 ? Math.max(...ok) : Math.min(...ok);
+  return new Set(r.flatMap((v, i) => v === b ? [i] : []));
+}
+
+// every load level × every metric, one sub-column per run: best in bold, a p95 over the run's SLO in red
+function levelCompareTable(runs) {
+  const ms = cmpMetrics(runs), idx = runs.map((_, i) => i);
+  const rows = allLevels(runs).map(l => `<tr><td>${esc(lvl(runs[0], l))}</td>` + ms.map(([, fn, d, better, lim, raw]) => {
+    const vals = runs.map(r => { const s = raw ? anyAt(r, l) : measuredAt(r, l); return s ? fn(s) : null; }), best = bestOf(vals, better, d);
+    return vals.map((v, i) => {
+      const cls = [i ? "" : "gs", lim && valid(v) && v > runs[i].config.slo[lim] ? "bad" : ""].filter(Boolean).join(" "), t = valid(v) ? f(v, d) : "–";
+      return `<td${cls ? ` class="${cls}"` : ""}>${best.has(i) ? `<b>${t}</b>` : t}</td>`;
+    }).join("");
+  }).join("") + "</tr>");
+  return `<h2>Seviye bazında karşılaştırma</h2>` + table2(groupHead(ms.map(m => m[0]), runs, idx), rows) +
+    `<div class="sub">Her metrikte o seviyenin en iyi değeri kalın (gecikme ve hata için düşük, throughput ve goodput için yüksek), modelin SLO'sunu aşan p95 kırmızı. "–": model o seviyeyi ölçmedi ya da tüm istekler başarısız.</div>`;
+}
+
+// % difference of every run against the reference (the comparison's baseline, else the first run) at the same level
+function diffTable(runs) {
+  const ref = VIEW && VIEW.baseline != null && runs[VIEW.baseline] ? VIEW.baseline : 0, idx = runs.map((_, i) => i).filter(i => i !== ref);
+  const ms = runs.every(itemsRun)
+    ? [[`${itemName(runs[0])}/s`, s => s.items_per_s, 1], ["E2E p50", s => g(s, "e2e", "p50"), -1], ["E2E p95", s => g(s, "e2e", "p95"), -1]]
+    : [["Çıkış tok/s", tok, 1], ["TTFT p95", s => g(s, "ttft", "p95"), -1], ["TPOT p95", s => g(s, "tpot", "p95"), -1]];
+  const lv = levelsOf(runs).filter(l => measuredAt(runs[ref], l));
+  if (!lv.length || !idx.length) return "";
+  const rows = lv.map(l => `<tr><td>${esc(lvl(runs[0], l))}</td>` + ms.map(([, fn, better]) => idx.map((i, k) => {
+    const a = fn(measuredAt(runs[ref], l)), s = measuredAt(runs[i], l), v = s ? fn(s) : null, gs = k ? "" : "gs";
+    if (!valid(a) || !valid(v) || a <= 0) return `<td class="${gs}">–</td>`;
+    const d = (v - a) / a * 100, cls = Math.abs(d) < 0.5 ? "" : d * better > 0 ? "good" : "bad";
+    return `<td class="${[gs, cls].filter(Boolean).join(" ")}">${d > 0 ? "+" : ""}${f(d, 1, "%")}</td>`;
+  }).join("")).join("") + "</tr>");
+  return `<h2>Fark — referans: ${dotName(runs[ref], ref)}</h2>` + table2(groupHead(ms.map(m => m[0]), runs, idx), rows) +
+    `<div class="sub">Aynı yük seviyesinde referans modele göre yüzde fark. Yeşil = daha iyi (throughput yüksek, gecikme düşük), kırmızı = daha kötü; ±%0,5 içi renksiz.</div>`;
+}
+
+// which run wins each headline metric at its SLO point and at its peak (the stage with the highest throughput)
+function bestTable(runs) {
+  const it = runs.every(itemsRun), thr = it ? s => s.items_per_s : tok, gpus = r => g(r, "resolved", "gpus") > 0 ? r.resolved.gpus : null;
+  const pts = runs.map(r => { const st = stages(r); return {slo: recommend(r), peak: st.length ? maxBy(st, thr) : null}; });
+  const metrics = [
+    ["SLO içi kapasite (en yüksek)", (r, s) => s && s.level, 6, 1, G, true],
+    [`${it ? itemName(runs[0]) + "/s" : "Çıkış tok/s"} (en yüksek)`, (r, s) => s && thr(s), it ? 1 : 0, 1],
+    ...(it ? [["E2E p95 ms (en düşük)", (r, s) => g(s, "e2e", "p95"), 0, -1]]
+      : [["TTFT p95 ms (en düşük)", (r, s) => g(s, "ttft", "p95"), 0, -1], ["TPOT p95 ms (en düşük)", (r, s) => g(s, "tpot", "p95"), 1, -1]]),
+    ["Hata oranı % (en düşük)", (r, s) => errPct(s), 1, -1],
+    ...(runs.some(gpus) ? [[`GPU başına ${it ? itemName(runs[0]) + "/s" : "tok/s"} (en yüksek)`, (r, s) => s && gpus(r) ? thr(s) / gpus(r) : null, it ? 1 : 0, 1]] : [])];
+  const cell = (fn, d, better, fmt, key) => {
+    const vals = runs.map((r, i) => fn(r, pts[i][key])), ok = vals.flatMap((v, i) => valid(v) ? [[Number(v.toFixed(d)), i]] : []);
+    if (!ok.length) return "<td>–</td>";
+    const b = better > 0 ? Math.max(...ok.map(x => x[0])) : Math.min(...ok.map(x => x[0]));
+    return `<td>${ok.filter(x => x[0] === b).map(x => dotName(runs[x[1]], x[1])).join(", ")} · ${fmt ? fmt(b) : f(b, d)}</td>`;
+  };
+  const rows = metrics.map(([label, fn, d, better, fmt, sloOnly]) => `<tr><td>${esc(label)}</td>${cell(fn, d, better, fmt, "slo")}${sloOnly ? "<td>–</td>" : cell(fn, d, better, fmt, "peak")}</tr>`);
+  return `<h2>Metrik başına en iyi</h2>` + table(["Metrik", "SLO noktasında", "Tepe noktada"], rows) +
+    `<div class="sub">SLO noktası: modelin SLO'yu karşıladığı en yüksek yük seviyesi; tepe nokta: en yüksek throughput'u verdiği seviye. Modeller bu noktalara farklı seviyelerde ulaşabilir. Eşitlikte birden çok model yazılır.</div>`;
+}
+
+// the runs of one group got the same prompt texts (same_prompts): one sentence, or ""
+function samePromptsNote(runs) {
+  const g0 = runs[0].group;
+  if (!g0 || !g0.same_prompts || g0.sweep || !runs.every(r => r.group && r.group.id === g0.id && r.group.same_prompts && r.group.prompt_seed === g0.prompt_seed)) return "";
+  return `<div class="insights"><ul><li>Tüm modellere aynı promptlar gönderildi (seed ${esc(g0.prompt_seed)}); giriş token sayısı modelin tokenizer'ına göre değişir.</li></ul></div>`;
 }
 
 function configBlock(run) {
@@ -771,9 +878,10 @@ function render(runs) {
     const note = (par ? `<div class="insights"><ul><li class="warn">Bu hedefler aynı anda ölçüldü: aynı GPU'ları veya gateway'i paylaşıyorlarsa sonuçlar birbirini etkiler. İstemcinin CPU'su ve ağı da paylaşıldı.</li></ul></div>` : "") +
       (sweep ? `<div class="insights"><ul><li>Giriş uzunluğu taraması: aynı endpoint ve yük, yalnız giriş token sayısı değişti. SLO kapasitesinin birden düştüğü uzunluk, KV cache'in eşzamanlı istekleri taşıyamadığı noktayı gösterir.</li></ul></div>` : "");
     const old = oldRatesWarn(runs);
-    const body = `${note}${old && `<div class="insights"><ul>${old}</ul></div>`}<h2>Özet</h2>${compareTable(runs)}${par ? totalTable(runs) : ""}<h2>Ne anlama geliyor?</h2>` +
-      runs.map(r => `<div class="insights"><ul><li>${insights(r)[0]}</li></ul></div>`).join("") +
-      `<h2>Karşılaştırma grafikleri</h2><div class="grid">${sweep ? sweepChart(runs) : ""}${compareCharts(runs).join("")}</div><h2>Terimler</h2>${GLOSSARY}`;
+    const body = `${note}${samePromptsNote(runs)}${old && `<div class="insights"><ul>${old}</ul></div>`}<h2>Özet</h2>${compareTable(runs)}${par ? totalTable(runs) : ""}` +
+      `${bestTable(runs)}<h2>Ne anlama geliyor?</h2>` + runs.map(r => `<div class="insights"><ul><li>${insights(r)[0]}</li></ul></div>`).join("") +
+      `<h2>Karşılaştırma grafikleri</h2><div class="grid">${sweep ? sweepChart(runs) : ""}${compareCharts(runs).join("")}</div>` +
+      `${levelCompareTable(runs)}${diffTable(runs)}<h2>Terimler</h2>${GLOSSARY}`;
     const g = runs[0].group, same = g && runs.every(r => r.group && r.group.id === g.id);
     return [same && g.name ? g.name : "Model karşılaştırma", runs.map(r => esc(r.name)).join(", ") + (par ? " · aynı anda koşuldu" : ""), body];
   }

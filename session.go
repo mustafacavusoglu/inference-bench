@@ -50,7 +50,7 @@ func (rn *Runner) sessionPool(n int) []Req {
 		s := Req{Messages: rn.withNonce(msgs), MaxTokens: length(ds.OutputTokens, ds.OutputStd), Turn: 1}
 		for k := 2; k <= ds.Turns; k++ {
 			// a later message adds no new chat-template overhead of the request, so no OverheadTokens here
-			w := max(1, int(math.Round(float64(length(ds.InputTokens, ds.InputStd))/rn.run.Calibration.TokensPerWord)))
+			w := max(1, int(math.Round(float64(length(ds.InputTokens, ds.InputStd))/rn.pcal.TokensPerWord)))
 			s.Later = append(s.Later, Req{Messages: []Message{{"user", rn.words(w)}}, MaxTokens: length(ds.OutputTokens, ds.OutputStd), Turn: k})
 		}
 		pool = append(pool, s)

@@ -468,6 +468,10 @@ func multiCLI(mc MultiConfig, cfgPath, out, html string, failUnder float64) int 
 		sum.Targets = append(sum.Targets, targetResult(&r, mc.Slugs[i]+".json"))
 		if len(r.Stages) > 0 {
 			runs = append(runs, b)
+			if err := os.WriteFile(filepath.Join(out, mc.Slugs[i]+".html"), renderReport([][]byte{b}), 0o644); err != nil {
+				log.Printf("%s.html yazılamadı: %v", mc.Slugs[i], err)
+				code = 1
+			}
 		}
 		if r.Status == "done" {
 			done[r.Name] = b
@@ -519,7 +523,7 @@ func multiCLI(mc MultiConfig, cfgPath, out, html string, failUnder float64) int 
 	if len(sum.Comparisons) > 0 {
 		printComparisons(os.Stdout, sum.Comparisons)
 	}
-	files := "summary.json, comparison.html, <hedef>.json"
+	files := "summary.json, comparison.html, <hedef>.json, <hedef>.html"
 	if len(sum.Comparisons) > 0 {
 		files += ", compare-<karşılaştırma>.html"
 	}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"regexp"
 	"strings"
 	"sync"
@@ -24,7 +25,23 @@ type RunGroup struct {
 	Sweep    string   `json:"sweep,omitempty"` // "input_tokens": the targets came from dataset.input_tokens_sweep
 	// Comparisons: the named comparisons of the config (comparisons.go); the server links one report per entry.
 	Comparisons []Comparison `json:"comparisons,omitempty"`
+	// SamePrompts: this run got the group's prompt texts (same_prompts, seed PromptSeed); false when the
+	// group opted out or the target set its own seed.
+	SamePrompts bool  `json:"same_prompts"`
+	PromptSeed  int64 `json:"prompt_seed,omitempty"`
 }
+
+// promptShare is the prompt content of a group with same_prompts: one seed, and the word counts from the
+// calibration of the first sharing target (owner), so every target sends the same texts.
+type promptShare struct {
+	seed  int64
+	owner int
+	once  sync.Once
+	ready chan struct{}
+	cal   *Calibration
+}
+
+func (s *promptShare) publish(c *Calibration) { s.once.Do(func() { s.cal = c; close(s.ready) }) }
 
 type MultiConfig struct {
 	Name        string
@@ -33,10 +50,12 @@ type MultiConfig struct {
 	Slugs       []string     // unique, file-safe target names (<slug>.json)
 	Sweep       string       // "input_tokens" for dataset.input_tokens_sweep (inputsweep.go)
 	Comparisons []Comparison // "comparisons" (comparisons.go)
+	SamePrompts bool         // "same_prompts" (default true): every target gets the same prompt texts
+	Seed        int64        // the shared seed; 0 = drawn for the group
 }
 
 // targetKeys are the fields a target may set; everything else is shared.
-var targetKeys = map[string]bool{"name": true, "endpoint": true, "model": true, "models": true, "slo": true, "dataset": true, "load": true, "ignore_eos": true, "extra_body": true}
+var targetKeys = map[string]bool{"name": true, "endpoint": true, "model": true, "models": true, "slo": true, "dataset": true, "load": true, "ignore_eos": true, "extra_body": true, "seed": true}
 
 var slugRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -78,8 +97,18 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 			return mc, true, fmt.Errorf("parallel true ya da false olmalı")
 		}
 	}
+	mc.SamePrompts = true
+	if p, has := shared["same_prompts"]; has {
+		if mc.SamePrompts, ok = p.(bool); !ok {
+			return mc, true, fmt.Errorf("same_prompts true ya da false olmalı")
+		}
+	}
+	if n, isNum := shared["seed"].(json.Number); isNum {
+		mc.Seed, _ = n.Int64() // a bad value fails in parseConfig below
+	}
 	delete(shared, "targets")
 	delete(shared, "parallel")
+	delete(shared, "same_prompts")
 	mc.Name, _ = shared["name"].(string)
 	names, slugs := map[string]bool{}, map[string]bool{"summary": true, "comparison": true}
 	for i, t := range targets {
@@ -89,7 +118,7 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 		}
 		for k := range tm {
 			if !targetKeys[k] {
-				return mc, true, fmt.Errorf("targets[%d]: bilinmeyen alan %q (hedefte yazılabilir: name, endpoint, model, models, slo, dataset, load, ignore_eos, extra_body)", i, k)
+				return mc, true, fmt.Errorf("targets[%d]: bilinmeyen alan %q (hedefte yazılabilir: name, endpoint, model, models, slo, dataset, load, ignore_eos, extra_body, seed)", i, k)
 			}
 		}
 		if _, has := tm["endpoint"]; !has {
@@ -178,16 +207,32 @@ func mergeJSON(base, over map[string]any) map[string]any {
 const parallelWarning = "Bu test %d hedefle aynı anda koştu: istemcinin CPU'su ve ağı paylaşıldı. Sonuçlar hedeflerin birbirine etkisini de içerir."
 
 // groupRunners makes one Runner per target (mk gives the id and save function) and marks each with the group.
-// In sequential mode every target but the first waits as "queued".
+// In sequential mode every target but the first waits as "queued". With same_prompts every target that
+// keeps the shared seed gets the group's prompt texts (promptShare).
 func groupRunners(mc MultiConfig, gid string, mk func(i int, cfg Config) *Runner) []*Runner {
 	g := RunGroup{ID: gid, Name: mc.Name, Parallel: mc.Parallel, Sweep: mc.Sweep, Comparisons: mc.Comparisons}
 	for _, c := range mc.Targets {
 		g.Targets = append(g.Targets, c.Name)
 	}
+	var share *promptShare
+	if mc.SamePrompts {
+		share = &promptShare{seed: mc.Seed, owner: -1, ready: make(chan struct{})}
+		if share.seed == 0 {
+			share.seed = rand.Int63n(1<<53-1) + 1 // exact in the report (a JS number)
+		}
+	}
 	rns := make([]*Runner, len(mc.Targets))
 	for i, cfg := range mc.Targets {
 		rn := mk(i, cfg)
-		rn.run.Group = &g
+		rg := g
+		rn.idx = i
+		if share != nil && cfg.Seed == mc.Seed { // a target with its own seed gets its own prompts
+			if share.owner < 0 {
+				share.owner = i
+			}
+			rn.share, rg.SamePrompts, rg.PromptSeed = share, true, share.seed
+		}
+		rn.run.Group = &rg
 		switch {
 		case mc.Parallel:
 			rn.warn(fmt.Sprintf(parallelWarning, len(mc.Targets)))

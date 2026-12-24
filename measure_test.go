@@ -126,7 +126,7 @@ func TestSeedAndUniquePrompts(t *testing.T) {
 func TestShareGPTNoRepeats(t *testing.T) {
 	cfg, _ := parseConfig([]byte(`{"endpoint":{"type":"url","url":"http://x"},"dataset":{"type":"sharegpt"}}`))
 	rn := NewRunner("t", cfg, t.TempDir(), func(*Run) {})
-	rn.rnd, rn.vocab, rn.run.Calibration = rand.New(rand.NewSource(1)), vocabulary(), &Calibration{TokensPerWord: 1.3}
+	rn.rnd, rn.nrnd, rn.vocab, rn.pcal = rand.New(rand.NewSource(1)), rand.New(rand.NewSource(2)), vocabulary(), &Calibration{TokensPerWord: 1.3}
 	rows := sharegptRows()
 	distinct := map[string]bool{}
 	for _, r := range rows {

@@ -151,7 +151,7 @@ One config file with `targets` makes one run for each target.
 
 1. Copy `multi.example.json` to `/tmp/multi.json`.
 2. Write the shared settings one time at the top level: `name` (the group label), `dataset`, `load`, `slo`.
-3. Write one object in `targets` for each target. Each target must have `endpoint`. A target can also have `name`, `model`, `models`, `slo`, `dataset`, `load`, `ignore_eos` and `extra_body`. Other fields in a target cause exit code `2`.
+3. Write one object in `targets` for each target. Each target must have `endpoint`. A target can also have `name`, `model`, `models`, `slo`, `dataset`, `load`, `ignore_eos`, `extra_body` and `seed`. Other fields in a target cause exit code `2`.
 4. Set `parallel`:
    - `false` (default): `ibench` measures the targets one after the other. Use this value if the user does not tell you a different value.
    - `true`: `ibench` measures all targets at the same time. Use this value only when the user wants to know how the targets change the results of each other (shared GPUs or one shared gateway), or the total capacity. The CPU and the network of the client are shared too. Tell the user this.
@@ -169,6 +169,7 @@ The directory gets these files:
 | File | Contents |
 |---|---|
 | `<target>.json` | The run file of one target. `<target>` is the target `name`; characters other than `A-Z a-z 0-9 . _ -` become `-`. |
+| `<target>.html` | The normal report of one target (the same as `-html` of a single run). |
 | `summary.json` | `targets[]`: `name`, `status`, `error`, `run_file`, `model`, `errors`, `recommended_level` (SLO capacity), `recommended_out_tok_per_s`, `recommended_ttft_p95_ms`, `recommended_tpot_p95_ms`, `peak_out_tok_per_s`. Also `id`, `name`, `parallel`. |
 | `comparison.html` | The comparison report of all targets that have data. |
 
@@ -182,6 +183,9 @@ Rules for the config:
 - An object in a target is merged with the shared object field by field. Example: a target with `"slo": {"ttft_ms": 1500}` keeps `slo.tpot_ms` from the top level. A list, for example `load.levels`, is replaced.
 - A target with `load.search` replaces the shared `load.levels`, and a target with `load.levels` replaces the shared `load.search`. Each target searches independently.
 - To measure one endpoint at several input lengths, use `dataset.input_tokens_sweep` instead of `targets`. See [Multi-turn chat and input-length sweep](#multi-turn-chat-and-input-length-sweep).
+- Same prompts: by default (`"same_prompts": true`) all targets get the same prompt texts. One group seed (the shared `seed`, or a seed that `ibench` draws) sets the prompt content of every target. The word count of a synthetic prompt comes from the calibration of the first target. Only the nonce (the random words at the start of each user message) is different for each target, so two targets on one server do not get prefix-cache hits from each other. The input tokens per model still come from the server and change with the tokenizer. Tell the user this when you compare TTFT.
+- A target with its own `seed` (different from the shared `seed`) gets its own prompts. `"same_prompts": false` (shared config only) gives each target its own seed. Use it only when the user asks for it.
+- Each run file has `group.same_prompts` (true when the target got the shared prompts) and `group.prompt_seed`.
 
 ## Procedure: compare chosen models
 
@@ -344,7 +348,7 @@ The full example is `config.example.json`. Fields that you do not write keep the
 | `models` | none | Model / LoRA mix instead of `model` (not both): `[{"name": "base", "weight": 3}, {"name": "sql-lora", "weight": 1}]`. Weight missing or 0 = 1. Each request picks a model by weight. A name that `/v1/models` does not list gives a warning. Ask the user for the names. |
 | `tools`, `tool_choice` | none | OpenAI tools array (at most 64 KB) and tool choice, sent with every request. Example: `tools.example.json`. |
 | `dataset.images` | none | `{"count": 1, "width": 512, "height": 512}`: each user message gets `count` (1–8) generated PNG images (16–2048 px, at most 4,194,304 pixels per request in total) for a vision model. Input token numbers then come only from the server `usage`. |
-| `seed` | none (new seed for each run) | Random seed for the prompts. To send the same prompts again, copy `resolved.seed` of a run here. |
+| `seed` | none (new seed for each run) | Random seed for the prompts. To send the same prompts again, copy `resolved.seed` of a run here. The prompts of each load level come from the seed and the level. In a config with `targets`, the shared `seed` is the seed of the group (see [Procedure: measure several targets](#procedure-measure-several-targets)). |
 
 ## Run file
 
@@ -354,7 +358,7 @@ The run file is JSON. These are the fields that you need:
 |---|---|
 | `status` | `done`, `failed` or `stopped`. In `ibench serve`, a target of a group that did not start yet has `queued`. `skipped`: a length of an input-length sweep that does not fit `max_model_len`. |
 | `error` | Reason, when `status` is `failed` |
-| `group` | Only for a target of a config with `targets`: `id`, `name`, `parallel`, `targets` (all target names). `sweep` is `input_tokens` when the targets came from `dataset.input_tokens_sweep`. `comparisons` is the `comparisons` list of the config. |
+| `group` | Only for a target of a config with `targets`: `id`, `name`, `parallel`, `targets` (all target names), `same_prompts`, `prompt_seed`. `sweep` is `input_tokens` when the targets came from `dataset.input_tokens_sweep`. `comparisons` is the `comparisons` list of the config. |
 | `warnings` | List of warning texts (Turkish) |
 | `resolved.base_url`, `resolved.model` | The address and the model that `ibench` used |
 | `resolved.seed` | The random seed of the prompts |
