@@ -1,0 +1,52 @@
+{
+  "name": "3 Model Karşılaştırma",
+  "same_prompts": true,
+  "parallel": false,
+  "dataset": {
+    "type": "synthetic",
+    "input_tokens": 2048,
+    "output_tokens": 1024
+  },
+  "load": {
+    "mode": "concurrency",
+    "levels": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128,
+      256
+    ],
+    "requests_per_stage": 256
+  },
+  "slo": {
+    "ttft_ms": 2000,
+    "tpot_ms": 50
+  },
+  "targets": [
+    {
+      "name": "qwen3-8b",
+      "endpoint": {
+        "type": "url",
+        "url": "http://qwen3-8b.models.svc.cluster.local:8080"
+      }
+    },
+    {
+      "name": "llama-3.1-8b",
+      "endpoint": {
+        "type": "url",
+        "url": "http://llama-8b.models.svc.cluster.local:8080"
+      }
+    },
+    {
+      "name": "mistral-7b",
+      "endpoint": {
+        "type": "url",
+        "url": "http://mistral-7b.models.svc.cluster.local:8080"
+      }
+    }
+  ]
+}
