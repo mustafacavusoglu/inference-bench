@@ -151,7 +151,7 @@ One config file with `targets` makes one run for each target.
 
 1. Copy `multi.example.json` to `/tmp/multi.json`.
 2. Write the shared settings one time at the top level: `name` (the group label), `dataset`, `load`, `slo`.
-3. Write one object in `targets` for each target. Each target must have `endpoint`. A target can also have `name`, `model`, `slo`, `dataset`, `load` and `ignore_eos`. Other fields in a target cause exit code `2`.
+3. Write one object in `targets` for each target. Each target must have `endpoint`. A target can also have `name`, `model`, `models`, `slo`, `dataset`, `load`, `ignore_eos` and `extra_body`. Other fields in a target cause exit code `2`.
 4. Set `parallel`:
    - `false` (default): `ibench` measures the targets one after the other. Use this value if the user does not tell you a different value.
    - `true`: `ibench` measures all targets at the same time. Use this value only when the user wants to know how the targets change the results of each other (shared GPUs or one shared gateway), or the total capacity. The CPU and the network of the client are shared too. Tell the user this.

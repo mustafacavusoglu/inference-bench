@@ -224,3 +224,17 @@ func TestServeGroup(t *testing.T) {
 		t.Errorf("compare group: %d", w.Code)
 	}
 }
+
+// The same model with thinking on and off: extra_body per target, merged onto the shared one.
+func TestTargetExtraBody(t *testing.T) {
+	mc, ok, err := parseMulti([]byte(`{"extra_body":{"temperature":0},"targets":[
+		{"name":"acik","endpoint":{"type":"url","url":"http://h:8000"}},
+		{"name":"kapali","endpoint":{"type":"url","url":"http://h:8000"},"extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}]}`))
+	if !ok || err != nil {
+		t.Fatal(err)
+	}
+	a, b := mc.Targets[0].ExtraBody, mc.Targets[1].ExtraBody
+	if a["chat_template_kwargs"] != nil || b["temperature"] != float64(0) || b["chat_template_kwargs"].(map[string]any)["enable_thinking"] != false {
+		t.Fatalf("%v / %v", a, b)
+	}
+}

@@ -36,7 +36,7 @@ type MultiConfig struct {
 }
 
 // targetKeys are the fields a target may set; everything else is shared.
-var targetKeys = map[string]bool{"name": true, "endpoint": true, "model": true, "models": true, "slo": true, "dataset": true, "load": true, "ignore_eos": true}
+var targetKeys = map[string]bool{"name": true, "endpoint": true, "model": true, "models": true, "slo": true, "dataset": true, "load": true, "ignore_eos": true, "extra_body": true}
 
 var slugRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -89,7 +89,7 @@ func parseMulti(b []byte) (mc MultiConfig, ok bool, err error) {
 		}
 		for k := range tm {
 			if !targetKeys[k] {
-				return mc, true, fmt.Errorf("targets[%d]: bilinmeyen alan %q (hedefte yazılabilir: name, endpoint, model, models, slo, dataset, load, ignore_eos)", i, k)
+				return mc, true, fmt.Errorf("targets[%d]: bilinmeyen alan %q (hedefte yazılabilir: name, endpoint, model, models, slo, dataset, load, ignore_eos, extra_body)", i, k)
 			}
 		}
 		if _, has := tm["endpoint"]; !has {
